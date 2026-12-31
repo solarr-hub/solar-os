@@ -54,6 +54,7 @@ xorriso -osirrox on -indev "${TRUENAS_ISO}" \
   -extract /live/filesystem.squashfs "${WORK_DIR}/orig-filesystem.squashfs" \
   -extract /boot/grub/grub.cfg "${WORK_DIR}/grub.cfg" \
   -extract /EFI/debian/grub.cfg "${WORK_DIR}/efi-grub.cfg"
+chmod u+w "${WORK_DIR}/grub.cfg" "${WORK_DIR}/efi-grub.cfg"
 
 # 4. Unpack live installer squashfs (use sudo when available to preserve root ownership & device nodes)
 RUN_PRIV=()
