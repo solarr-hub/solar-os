@@ -243,7 +243,7 @@ func main() {
 
 	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.8.0"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.8.1"})
 	})
 
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
@@ -1720,6 +1720,7 @@ func main() {
 				} else {
 					wizTracker.SetStep("storage", wizard.StepRunning, "Creating SolarOS folders, SMB shares & initializing Docker/Incus on "+activePool+"...")
 					_, _ = c.BootstrapSolarDatasets(ctx, activePool)
+					prepareSolarHostDirs("/mnt/" + activePool)
 					_ = c.EnsureDockerPool(ctx, activePool, func(j truenas.Job) {
 						wizTracker.SetStep("storage", wizard.StepRunning, fmt.Sprintf("Initializing Docker: %.0f%%", j.Progress.Percent))
 					})
@@ -1749,7 +1750,7 @@ func main() {
 				poolMount = "/mnt/" + activePool
 			}
 
-			// Step 3: VPN Kill-Switch
+			// Step 3: VPN Kill-Switch (including automatic carryover of previously saved VPN onto newly created pool!)
 			_ = sqlDB.SetSetting("wizard_selected_bundles", req.Bundles)
 			var activeVPN *apps.WireGuardConfig
 			vpnDisplayName := req.VPNProvider
@@ -1759,10 +1760,47 @@ func main() {
 					break
 				}
 			}
+			carryOverSavedVPN := func() bool {
+				var prev apps.WireGuardConfig
+				if ok, _ := sqlDB.GetSetting("media_vpn_config", &prev); !ok || prev.Endpoint == "" || prev.SavedPath == "" {
+					return false
+				}
+				// If a real data pool now exists and the saved config still sits in /data/solaros/state, migrate it cleanly (0600) onto the pool.
+				if activePool != "" && dirExists(poolMount) {
+					targetName := "wg0.conf"
+					if prev.Mode == "openvpn_creds" {
+						targetName = "vpn.env"
+					}
+					poolDest := filepath.Join(poolMount, "solar", "appdata", "gluetun", targetName)
+					if prev.SavedPath != poolDest && fileExists(prev.SavedPath) {
+						if rawBytes, err := os.ReadFile(prev.SavedPath); err == nil {
+							_ = os.MkdirAll(filepath.Dir(poolDest), 0o700)
+							if err := os.WriteFile(poolDest, rawBytes, 0o600); err == nil {
+								prev.SavedPath = poolDest
+								_ = sqlDB.SetSetting("media_vpn_config", prev.Redacted())
+							}
+						}
+					}
+				}
+				activeVPN = &prev
+				label := prev.ProviderName
+				if label == "" {
+					label = "VPN"
+				}
+				wizTracker.SetStep("vpn", wizard.StepDone, fmt.Sprintf("Using armed %s (%s)", label, prev.Endpoint))
+				return true
+			}
+
 			switch req.VPNMode {
+			case "keep":
+				if !carryOverSavedVPN() {
+					wizTracker.SetStep("vpn", wizard.StepSkipped, "No VPN configured yet — add anytime in Apps → VPN")
+				}
 			case "wireguard_conf":
 				if strings.TrimSpace(req.VPNWG0Conf) == "" {
-					wizTracker.SetStep("vpn", wizard.StepSkipped, "No wg0.conf pasted yet — you can add your VPN anytime in Apps → VPN")
+					if !carryOverSavedVPN() {
+						wizTracker.SetStep("vpn", wizard.StepSkipped, "No wg0.conf pasted yet — you can add your VPN anytime in Apps → VPN")
+					}
 				} else {
 					wizTracker.SetStep("vpn", wizard.StepRunning, "Validating & saving WireGuard wg0.conf (0600)...")
 					dest := filepath.Join(filepath.Dir(*dbPath), "gluetun-wg0.conf")
@@ -1781,7 +1819,9 @@ func main() {
 				}
 			case "openvpn_creds":
 				if strings.TrimSpace(req.VPNUsername) == "" && strings.TrimSpace(req.VPNPassword) == "" {
-					wizTracker.SetStep("vpn", wizard.StepSkipped, "No VPN login entered yet — you can add your VPN anytime in Apps → VPN")
+					if !carryOverSavedVPN() {
+						wizTracker.SetStep("vpn", wizard.StepSkipped, "No VPN login entered yet — you can add your VPN anytime in Apps → VPN")
+					}
 				} else {
 					wizTracker.SetStep("vpn", wizard.StepRunning, "Saving Gluetun VPN credentials (0600)...")
 					dest := filepath.Join(filepath.Dir(*dbPath), "gluetun-vpn.env")
@@ -1798,7 +1838,9 @@ func main() {
 					}
 				}
 			default:
-				wizTracker.SetStep("vpn", wizard.StepSkipped, "Skipped for now (you can add a VPN anytime in Apps → VPN)")
+				if !carryOverSavedVPN() {
+					wizTracker.SetStep("vpn", wizard.StepSkipped, "Skipped for now (you can add a VPN anytime in Apps → VPN)")
+				}
 			}
 
 			// Step 4: Deploy selected bundles
@@ -1824,11 +1866,22 @@ func main() {
 			} else if c == nil || activePool == "" {
 				wizTracker.SetStep("apps", wizard.StepSkipped, fmt.Sprintf("Saved %d bundle choice(s) — will install once a data pool is created", len(toDeploy)))
 			} else {
+				existingApps := map[string]bool{}
+				if ctxQ, cancelQ := context.WithTimeout(bg, 10*time.Second); true {
+					for _, a := range c.FetchSnapshot(ctxQ).Apps {
+						existingApps[strings.ToLower(a.Name)] = true
+					}
+					cancelQ()
+				}
 				catList, _ := apps.LoadCatalogDirectory(*catalogDir)
 				deployed := 0
 				var deployErrs []string
 				for _, item := range toDeploy {
-					wizTracker.SetStep("apps", wizard.StepRunning, fmt.Sprintf("Deploying %s...", item.name))
+					if existingApps[strings.ToLower(item.name)] {
+						deployed++
+						continue
+					}
+					wizTracker.SetStep("apps", wizard.StepRunning, fmt.Sprintf("Pulling & starting %s (first pull may take a few minutes)...", item.name))
 					var yamlStr string
 					var err error
 					if item.kind == "media-suite" {
@@ -1848,7 +1901,7 @@ func main() {
 						deployErrs = append(deployErrs, item.name+": "+err.Error())
 						continue
 					}
-					ctx, cancel := context.WithTimeout(bg, 5*time.Minute)
+					ctx, cancel := context.WithTimeout(bg, 15*time.Minute)
 					err = c.DeployComposeApp(ctx, item.name, yamlStr, func(j truenas.Job) {
 						wizTracker.SetStep("apps", wizard.StepRunning, fmt.Sprintf("Deploying %s (%.0f%% %s)", item.name, j.Progress.Percent, j.Progress.Description))
 					})
@@ -1895,13 +1948,46 @@ func main() {
 				wizTracker.SetStep("ai", wizard.StepDone, fmt.Sprintf("Indexed %d folder(s) locally", added))
 			}
 
-			// Step 6: Remote Access (Auto-Discover Cloudflare Account/Zone ID from domain + token!)
-			if req.RemoteMode != "cloudflare" || strings.TrimSpace(req.CFDomain) == "" || strings.TrimSpace(req.CFAPIToken) == "" {
-				wizTracker.SetStep("remote", wizard.StepSkipped, "Home network (LAN) only — you can connect a domain anytime in Remote Access")
+			// Step 6: Remote Access (Auto-Discover Cloudflare Account/Zone ID or carry over existing tunnel!)
+			deploySavedCloudflared := func(saved cfSavedConfig) {
+				if c == nil || activePool == "" || saved.TunnelToken == "" {
+					return
+				}
+				ctxD, cancelD := context.WithTimeout(bg, 3*time.Minute)
+				defer cancelD()
+				for _, a := range c.FetchSnapshot(ctxD).Apps {
+					if strings.EqualFold(a.Name, "solar-cloudflared") {
+						return
+					}
+				}
+				wizTracker.SetStep("remote", wizard.StepRunning, "Starting Cloudflare Tunnel container for "+saved.Domain+"...")
+				_ = c.DeployComposeApp(ctxD, "solar-cloudflared", apps.RenderCloudflaredCompose(saved.TunnelToken))
+			}
+
+			if req.RemoteMode == "keep" || (req.RemoteMode == "cloudflare" && strings.TrimSpace(req.CFAPIToken) == "") {
+				var existingCF cfSavedConfig
+				if ok, _ := sqlDB.GetSetting("cloudflare_config", &existingCF); ok && existingCF.TunnelID != "" {
+					deploySavedCloudflared(existingCF)
+					wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel live for %s", existingCF.Domain))
+				} else {
+					wizTracker.SetStep("remote", wizard.StepSkipped, "Home network (LAN) only — you can connect a domain anytime in Remote Access")
+				}
+			} else if req.RemoteMode != "cloudflare" || strings.TrimSpace(req.CFDomain) == "" || strings.TrimSpace(req.CFAPIToken) == "" {
+				var existingCF cfSavedConfig
+				if req.RemoteMode != "lan-only" {
+					if ok, _ := sqlDB.GetSetting("cloudflare_config", &existingCF); ok && existingCF.TunnelID != "" {
+						deploySavedCloudflared(existingCF)
+						wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel live for %s", existingCF.Domain))
+					} else {
+						wizTracker.SetStep("remote", wizard.StepSkipped, "Home network (LAN) only — you can connect a domain anytime in Remote Access")
+					}
+				} else {
+					wizTracker.SetStep("remote", wizard.StepSkipped, "Home network (LAN) only — you can connect a domain anytime in Remote Access")
+				}
 			} else {
 				wizTracker.SetStep("remote", wizard.StepRunning, "Looking up Cloudflare domain "+req.CFDomain+"...")
 				cfClient := ingress.NewCloudflareClient(req.CFAPIToken)
-				ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+				ctx, cancel := context.WithTimeout(bg, 3*time.Minute)
 				accID, zoneID, err := cfClient.DiscoverZoneAndAccount(ctx, req.CFDomain)
 				if err != nil {
 					wizTracker.SetStep("remote", wizard.StepError, err.Error())
@@ -1929,9 +2015,7 @@ func main() {
 							APIToken: req.CFAPIToken, TunnelID: tun.ID, TunnelName: tun.Name, TunnelToken: tun.Token,
 						}
 						_ = sqlDB.SetSetting("cloudflare_config", saved)
-						if c != nil && activePool != "" {
-							_ = c.DeployComposeApp(ctx, "solar-cloudflared", apps.RenderCloudflaredCompose(tun.Token))
-						}
+						deploySavedCloudflared(saved)
 						wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel ready for %s", req.CFDomain))
 					}
 				}
@@ -2039,6 +2123,48 @@ func extractPoolNameFromMount(mount string) string {
 		return rest[:idx]
 	}
 	return rest
+}
+
+func prepareSolarHostDirs(poolMount string) {
+	if !dirExists(poolMount) {
+		return
+	}
+	subDirs := []string{
+		"solar/data/media/movies",
+		"solar/data/media/tv",
+		"solar/data/media/music",
+		"solar/data/media/youtube",
+		"solar/data/torrents",
+		"solar/photos",
+		"solar/documents",
+		"solar/appdata/gluetun",
+		"solar/appdata/qbittorrent",
+		"solar/appdata/qui",
+		"solar/appdata/jellyfin/config",
+		"solar/appdata/jellyfin/cache",
+		"solar/appdata/seerr",
+		"solar/appdata/prowlarr",
+		"solar/appdata/radarr",
+		"solar/appdata/sonarr",
+		"solar/appdata/lidarr",
+		"solar/appdata/bazarr",
+		"solar/appdata/profilarr",
+		"solar/appdata/pinchflat",
+		"solar/appdata/solar-media",
+		"solar/appdata/immich/cache",
+		"solar/appdata/immich/pgdata",
+		"solar/appdata/adguard-home",
+		"solar/appdata/vaultwarden",
+	}
+	for _, rel := range subDirs {
+		full := filepath.Join(poolMount, rel)
+		if err := os.MkdirAll(full, 0o775); err == nil {
+			// Postgres requires 0700 or its own ownership, skip chown to 1000 for pgdata
+			if !strings.HasSuffix(rel, "pgdata") {
+				_ = os.Chown(full, 1000, 1000)
+			}
+		}
+	}
 }
 
 func dirExists(p string) bool {

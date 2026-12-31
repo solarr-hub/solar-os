@@ -9,11 +9,18 @@ import (
 )
 
 func TestComposeGenerators(t *testing.T) {
-	appYaml := RenderAppCompose(AppManifest{
+	immichYaml := RenderAppCompose(AppManifest{
 		ID: "immich", Name: "Immich", Category: "photos", Image: "ghcr.io/immich-app/immich-server:release", Port: 2283, GPUPassthrough: "auto",
 	}, "/mnt/tank", "America/Los_Angeles")
-	if !strings.Contains(appYaml, "/mnt/tank/solar/appdata/immich:/config") || !strings.Contains(appYaml, "/dev/dri:/dev/dri") {
-		t.Fatalf("unexpected app compose:\n%s", appYaml)
+	if !strings.Contains(immichYaml, "immich-postgres") || !strings.Contains(immichYaml, "immich-redis") || !strings.Contains(immichYaml, "/mnt/tank/solar/photos:/usr/src/app/upload") {
+		t.Fatalf("unexpected immich multi-service compose:\n%s", immichYaml)
+	}
+
+	vaultYaml := RenderAppCompose(AppManifest{
+		ID: "vaultwarden", Name: "Vaultwarden", Category: "security", Image: "vaultwarden/server:latest", Port: 8222,
+	}, "/mnt/tank", "America/Los_Angeles")
+	if !strings.Contains(vaultYaml, "/mnt/tank/solar/appdata/vaultwarden:/config") || !strings.Contains(vaultYaml, `"8222:8222"`) {
+		t.Fatalf("unexpected generic app compose:\n%s", vaultYaml)
 	}
 
 	gameYaml := RenderGameCompose(arcade.BuiltinGameBlueprints()[0], "my smp", "/mnt/tank", 8, 25565, "FABRIC")

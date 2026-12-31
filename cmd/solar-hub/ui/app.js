@@ -161,8 +161,9 @@ function renderTrueNASViews() {
 
   if (tn.connected) {
     document.getElementById('tnDot').className = 'dot ok';
-    document.getElementById('tnPillLabel').textContent = tn.system ? tn.system.hostname : 'TrueNAS Online';
+    document.getElementById('tnPillLabel').textContent = (state.auth && state.auth.server_name) || (tn.system ? tn.system.hostname : 'Storage Online');
     document.getElementById('tnBanner').style.display = 'none';
+    document.getElementById('summaryConnectBtn').style.display = 'none';
     const total = (tn.pools || []).reduce((a, p) => a + (p.size || 0), 0);
     const alloc = (tn.pools || []).reduce((a, p) => a + (p.allocated || 0), 0);
     const pct = total > 0 ? (alloc / total) * 100 : 0;
@@ -171,8 +172,9 @@ function renderTrueNASViews() {
     document.getElementById('subPool').textContent = total > 0 ? `${fmtBytes(alloc)} / ${fmtBytes(total)}` : 'Ready to create pool';
   } else {
     document.getElementById('tnDot').className = 'dot dim';
-    document.getElementById('tnPillLabel').textContent = 'Connect TrueNAS';
+    document.getElementById('tnPillLabel').textContent = 'Storage Offline';
     document.getElementById('tnBanner').style.display = 'flex';
+    document.getElementById('summaryConnectBtn').style.display = 'inline-flex';
     setRing('ringPool', 0);
     document.getElementById('valPool').textContent = '--';
     document.getElementById('subPool').textContent = 'Not connected';
@@ -222,7 +224,7 @@ function renderTrueNASViews() {
 
   // Installed Apps
   document.getElementById('installedAppsWrap').innerHTML = tn.connected && (tn.apps || []).length
-    ? `<div class="card"><div class="card-head"><div class="card-title">Installed on TrueNAS (${tn.apps.length})</div></div><table><thead><tr><th>Application</th><th>Version</th><th>Status</th><th></th></tr></thead><tbody>${
+    ? `<div class="card"><div class="card-head"><div class="card-title">Installed Apps (${tn.apps.length})</div></div><table><thead><tr><th>Application</th><th>Version</th><th>Status</th><th></th></tr></thead><tbody>${
         tn.apps.map(a => `<tr><td><strong>${a.name}</strong></td><td>${a.human_version || '--'}</td><td><span class="badge ${a.state.toLowerCase()}">${a.state}</span></td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="openAppLogs('${a.name}')">Logs</button><button class="btn ghost sm" onclick="tnAppAct('${a.name}','${a.state==='RUNNING'?'stop':'start'}')">${a.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnAppAct('${a.name}','upgrade')">Update</button><button class="btn danger sm" onclick="tnAppAct('${a.name}','delete')">Delete</button></td></tr>`).join('')
       }</tbody></table></div>` : '';
 
@@ -238,10 +240,10 @@ function renderTrueNASViews() {
   } else {
     const alerts = (tn.alerts || []).filter(a => !a.dismissed);
     const svcs = tn.services || [];
-    const svcsHTML = svcs.length ? `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">TrueNAS Core Services</div></div><div style="display:flex;gap:10px;flex-wrap:wrap;">${svcs.map(s => `<div style="background:#0e131c;border:1px solid var(--border);border-radius:8px;padding:8px 12px;display:flex;align-items:center;gap:8px;"><span class="dot ${s.state==='RUNNING'?'ok':'dim'}"></span><strong>${s.service.toUpperCase()}</strong><span class="badge ${s.state==='RUNNING'?'ok':'stopped'}">${s.state}</span><button class="btn ghost sm" onclick="tnSvcAct('${s.service}','${s.state==='RUNNING'?'stop':'start'}')">${s.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnSvcAct('${s.service}','restart')">Restart</button></div>`).join('')}</div></div>` : '';
-    document.getElementById('healthContent').innerHTML = svcsHTML + `<div class="card"><div class="card-head"><div class="card-title">TrueNAS System Alerts (${alerts.length})</div></div>${
+    const svcsHTML = svcs.length ? `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">System Services</div></div><div style="display:flex;gap:10px;flex-wrap:wrap;">${svcs.map(s => `<div style="background:#0e131c;border:1px solid var(--border);border-radius:8px;padding:8px 12px;display:flex;align-items:center;gap:8px;"><span class="dot ${s.state==='RUNNING'?'ok':'dim'}"></span><strong>${s.service.toUpperCase()}</strong><span class="badge ${s.state==='RUNNING'?'ok':'stopped'}">${s.state}</span><button class="btn ghost sm" onclick="tnSvcAct('${s.service}','${s.state==='RUNNING'?'stop':'start'}')">${s.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnSvcAct('${s.service}','restart')">Restart</button></div>`).join('')}</div></div>` : '';
+    document.getElementById('healthContent').innerHTML = svcsHTML + `<div class="card"><div class="card-head"><div class="card-title">System Alerts (${alerts.length})</div></div>${
       alerts.length ? alerts.map(a => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;"><div><span class="badge ${a.level==='CRITICAL'?'err':(a.level==='WARNING'?'warn':'info')}" style="margin-right:8px;">${a.level}</span><span>${a.formatted}</span></div><button class="btn ghost sm" onclick="dismissAlert('${a.uuid}')">Dismiss</button></div>`).join('')
-      : '<div style="color:#4ade80;font-size:13px;">Zero active TrueNAS alerts.</div>'
+      : '<div style="color:#4ade80;font-size:13px;">Zero active system alerts.</div>'
     }</div>`;
   }
 }
@@ -513,7 +515,11 @@ async function refreshAll() {
 }
 
 // Event Wiring
-['truenasPill', 'summaryConnectBtn', 'bannerConnectBtn'].forEach(id => document.getElementById(id).addEventListener('click', () => openModal('modalTrueNAS')));
+document.getElementById('truenasPill').addEventListener('click', () => {
+  if (state.truenas.connected) switchView('storage');
+  else openModal('modalTrueNAS');
+});
+['summaryConnectBtn', 'bannerConnectBtn'].forEach(id => document.getElementById(id).addEventListener('click', () => openModal('modalTrueNAS')));
 ['openJoinBtn', 'tableAddNodeBtn'].forEach(id => document.getElementById(id).addEventListener('click', async () => {
   openModal('modalJoin');
   const tok = await (await fetch('/api/v1/cluster/tokens', { method: 'POST' })).json();
@@ -885,6 +891,13 @@ async function openGuidedWizard() {
       wiz.plan.create_pool = false;
       wiz.plan.pool_disks = (d.unused_disks || []).map(x => x.name);
     }
+    if (d.vpn_configured) {
+      wiz.plan.vpn_mode = 'keep';
+    }
+    if (d.cloudflare_connected) {
+      wiz.plan.remote_mode = 'keep';
+      wiz.plan.cf_domain = d.cloudflare_domain || '';
+    }
     document.getElementById('wizOverlay').classList.add('open');
     renderWizard();
   } catch (e) { console.error('Wizard load failed:', e); }
@@ -1001,10 +1014,23 @@ function renderWizard() {
   if (wiz.step === 3) {
     const providers = d.vpn_providers || [];
     const selProv = providers.find(x => x.id === p.vpn_provider) || providers[0];
-    const showForm = p.vpn_mode !== 'skip';
+    const showForm = p.vpn_mode !== 'skip' && p.vpn_mode !== 'keep';
+    const armedLabel = d.vpn_configured && d.vpn_summary ? `${d.vpn_summary.provider_name || 'VPN'} (${d.vpn_summary.endpoint})` : '';
     body.innerHTML = `
       <h2 class="wiz-title">Which VPN are you using?</h2>
       <div class="wiz-sub">SolarOS locks qBittorrent strictly behind a Gluetun kill-switch so downloads stop instantly if the VPN ever drops.</div>
+      ${d.vpn_configured ? `
+        <div class="card" style="margin-top:10px;border-color:#22c55e;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div><span class="badge ok">Already Armed</span> <strong style="margin-left:6px;">${armedLabel}</strong></div>
+            ${p.vpn_mode === 'keep'
+              ? `<button type="button" class="btn ghost sm" id="wChangeVpn">Change VPN</button>`
+              : `<button type="button" class="btn ghost sm" id="wKeepVpn">Keep Current VPN</button>`}
+          </div>
+          ${p.vpn_mode === 'keep' ? `<div style="font-size:12px;color:var(--muted);margin-top:6px;">SolarOS will automatically carry this VPN onto your new storage pool and wire it into qBittorrent.</div>` : ''}
+        </div>
+      ` : ''}
+      ${p.vpn_mode !== 'keep' ? `
       <div class="wiz-grid" style="margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));">
         ${providers.map(v => {
           const on = showForm && p.vpn_provider === v.id;
@@ -1017,6 +1043,7 @@ function renderWizard() {
           <div class="wiz-choice-desc">I'll add a VPN later</div>
         </button>
       </div>
+      ` : ''}
       ${showForm && selProv ? `
         <div class="card" style="margin-top:12px;">
           <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:10px;">
@@ -1038,6 +1065,10 @@ function renderWizard() {
         </div>
       ` : ''}
     `;
+    const chBtn = document.getElementById('wChangeVpn');
+    if (chBtn) chBtn.onclick = () => { p.vpn_mode = 'wireguard_conf'; renderWizard(); };
+    const kpBtn = document.getElementById('wKeepVpn');
+    if (kpBtn) kpBtn.onclick = () => { p.vpn_mode = 'keep'; renderWizard(); };
     body.querySelectorAll('[data-vpn]').forEach(btn => btn.onclick = () => {
       const id = btn.dataset.vpn;
       if (id === 'skip') { p.vpn_mode = 'skip'; }
@@ -1071,6 +1102,18 @@ function renderWizard() {
     body.innerHTML = `
       <h2 class="wiz-title">Access from outside your home?</h2>
       <div class="wiz-sub">Zero router port-forwarding required. Your home IP stays hidden.</div>
+      ${d.cloudflare_connected ? `
+        <div class="card" style="margin-top:10px;border-color:#22c55e;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div><span class="badge ok">Already Connected</span> <strong style="margin-left:6px;">${d.cloudflare_domain}</strong> (Cloudflare Tunnel)</div>
+            ${p.remote_mode === 'keep'
+              ? `<button type="button" class="btn ghost sm" id="wChangeRem">Change</button>`
+              : `<button type="button" class="btn ghost sm" id="wKeepRem">Keep ${d.cloudflare_domain}</button>`}
+          </div>
+          ${p.remote_mode === 'keep' ? `<div style="font-size:12px;color:var(--muted);margin-top:6px;">SolarOS will automatically deploy your encrypted Cloudflare Tunnel container onto your storage pool.</div>` : ''}
+        </div>
+      ` : ''}
+      ${p.remote_mode !== 'keep' ? `
       <div class="wiz-grid" style="margin-top:10px;">
         <button type="button" class="wiz-choice ${p.remote_mode==='lan-only'?'selected':''}" data-rem="lan-only">
           <div class="wiz-choice-head"><span>Home Network Only</span><span class="badge ok">Safest</span></div>
@@ -1083,12 +1126,17 @@ function renderWizard() {
       </div>
       ${p.remote_mode === 'cloudflare' ? `
         <div class="card" style="margin-top:12px;">
-          <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Just enter your domain and 1 Cloudflare API Token — SolarOS automatically looks up your Account &amp; Zone IDs!</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Create a Custom Token at <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" style="color:#60a5fa;">Cloudflare API Tokens &nearr;</a> with <strong>Account → Cloudflare Tunnel: Edit</strong> + <strong>Zone → Zone: Read</strong> + <strong>Zone → DNS: Edit</strong>.</div>
           <div class="field"><label>Your Domain</label><input id="wCfDomain" type="text" value="${p.cf_domain}" placeholder="myhome.com" /></div>
-          <div class="field"><label>Cloudflare API Token</label><input id="wCfToken" type="password" value="${p.cf_api_token}" placeholder="Paste token (Zone:Read, DNS:Edit, Tunnel:Edit)" /></div>
+          <div class="field"><label>Cloudflare API Token</label><input id="wCfToken" type="password" value="${p.cf_api_token}" placeholder="Paste your Cloudflare API token" /></div>
         </div>
       ` : ''}
+      ` : ''}
     `;
+    const chRem = document.getElementById('wChangeRem');
+    if (chRem) chRem.onclick = () => { p.remote_mode = 'cloudflare'; renderWizard(); };
+    const kpRem = document.getElementById('wKeepRem');
+    if (kpRem) kpRem.onclick = () => { p.remote_mode = 'keep'; renderWizard(); };
     body.querySelectorAll('[data-rem]').forEach(btn => btn.onclick = () => { p.remote_mode = btn.dataset.rem; renderWizard(); });
     foot.innerHTML = `<button class="btn ghost" id="wBack">&larr; Back</button><button class="btn" id="wNext">Review &amp; Build &rarr;</button>`;
     document.getElementById('wBack').onclick = () => { wiz.step = 3; renderWizard(); };
@@ -1101,6 +1149,12 @@ function renderWizard() {
   }
 
   // Step 5: Review & Live Orchestration Runner
+  const vpnReview = p.vpn_mode === 'keep' && d.vpn_summary
+    ? `Keep armed: ${d.vpn_summary.provider_name || 'VPN'} (${d.vpn_summary.endpoint})`
+    : (p.vpn_mode === 'skip' ? 'Skipped for now' : p.vpn_provider + ' (' + p.vpn_mode + ')');
+  const remReview = p.remote_mode === 'keep' && d.cloudflare_domain
+    ? `Keep connected: ${d.cloudflare_domain} (Cloudflare Tunnel)`
+    : (p.remote_mode === 'cloudflare' && p.cf_domain ? 'Cloudflare Tunnel (' + p.cf_domain + ')' : 'Home Network Only');
   body.innerHTML = `
     <h2 class="wiz-title">Ready to build <span>${p.server_name}</span></h2>
     <div class="wiz-sub">Click <strong>Build My Server</strong> and SolarOS will configure everything below automatically.</div>
@@ -1110,8 +1164,8 @@ function renderWizard() {
           <div><strong>Server:</strong> ${p.server_name} (${p.timezone})</div>
           <div><strong>Storage:</strong> ${p.create_pool ? `Create ${p.pool_topology} pool '${p.pool_name}' on ${p.pool_disks.length} drive(s)` : ((d.pools||[]).length ? `Use existing pool '${d.pools[0].name}'` : 'Skip for now (no extra drives yet)')}</div>
           <div><strong>Features:</strong> ${p.bundles.length ? p.bundles.join(', ') : 'None selected'}</div>
-          <div><strong>VPN Kill-Switch:</strong> ${p.vpn_mode === 'skip' ? 'Skipped for now' : p.vpn_provider + ' (' + p.vpn_mode + ')'}</div>
-          <div><strong>Remote Access:</strong> ${p.remote_mode === 'cloudflare' && p.cf_domain ? 'Cloudflare Tunnel (' + p.cf_domain + ')' : 'Home Network Only'}</div>
+          <div><strong>VPN Kill-Switch:</strong> ${vpnReview}</div>
+          <div><strong>Remote Access:</strong> ${remReview}</div>
         </div>
       </div>
     </div>

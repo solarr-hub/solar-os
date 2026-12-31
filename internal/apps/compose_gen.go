@@ -16,6 +16,9 @@ func RenderAppCompose(m AppManifest, poolMount, tz string) string {
 	if strings.TrimSpace(tz) == "" {
 		tz = "America/Los_Angeles"
 	}
+	if strings.EqualFold(m.ID, "immich") {
+		return RenderImmichCompose(poolMount, tz)
+	}
 	mount := strings.TrimRight(poolMount, "/")
 	var b strings.Builder
 	b.WriteString("services:\n")
@@ -43,10 +46,69 @@ func RenderAppCompose(m AppManifest, poolMount, tz string) string {
 		fmt.Fprintf(&b, "      - %s/solar/data:/data\n", mount)
 	}
 	if m.GPUPassthrough == "auto" {
-		b.WriteString("    devices:\n")
-		b.WriteString("      - /dev/dri:/dev/dri\n")
+		if _, err := os.Stat("/dev/dri/renderD128"); err == nil {
+			b.WriteString("    devices:\n")
+			b.WriteString("      - /dev/dri:/dev/dri\n")
+		}
 	}
 	return b.String()
+}
+
+// RenderImmichCompose produces a complete self-contained Immich stack (server + ML + Valkey + Postgres).
+func RenderImmichCompose(poolMount, tz string) string {
+	mount := strings.TrimRight(poolMount, "/")
+	if mount == "" {
+		mount = "/mnt/tank"
+	}
+	if strings.TrimSpace(tz) == "" {
+		tz = "America/Los_Angeles"
+	}
+	return fmt.Sprintf(`services:
+  immich-server:
+    container_name: solar-immich-server
+    image: ghcr.io/immich-app/immich-server:release
+    restart: unless-stopped
+    ports:
+      - "2283:2283"
+    environment:
+      - TZ=%s
+      - DB_HOSTNAME=immich-postgres
+      - DB_USERNAME=postgres
+      - DB_PASSWORD=solar_immich_local_db
+      - DB_DATABASE_NAME=immich
+      - REDIS_HOSTNAME=immich-redis
+    volumes:
+      - %s/solar/photos:/usr/src/app/upload
+    depends_on:
+      - immich-redis
+      - immich-postgres
+
+  immich-machine-learning:
+    container_name: solar-immich-ml
+    image: ghcr.io/immich-app/immich-machine-learning:release
+    restart: unless-stopped
+    environment:
+      - TZ=%s
+    volumes:
+      - %s/solar/appdata/immich/cache:/cache
+
+  immich-redis:
+    container_name: solar-immich-redis
+    image: docker.io/valkey/valkey:8-bookworm
+    restart: unless-stopped
+
+  immich-postgres:
+    container_name: solar-immich-postgres
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.3.0-pgvectors0.2.0
+    restart: unless-stopped
+    environment:
+      - POSTGRES_PASSWORD=solar_immich_local_db
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=immich
+      - POSTGRES_INITDB_ARGS=--data-checksums
+    volumes:
+      - %s/solar/appdata/immich/pgdata:/var/lib/postgresql/data
+`, tz, mount, tz, mount, mount)
 }
 
 // RenderGameCompose generates a clean TrueNAS SCALE Docker Compose YAML for any of SolarOS's 20+ game servers.
@@ -124,14 +186,18 @@ func RenderMediaSuiteComposeWithVPN(templatePath, poolMount, tz string, vpn *Wir
 	wgPath := mount + "/solar/appdata/gluetun/wg0.conf"
 
 	if vpn != nil {
-		if vpn.GluetunProvider != "" {
-			provider = vpn.GluetunProvider
-		}
 		if vpn.Mode == "openvpn_creds" {
 			vpnType = "openvpn"
-		}
-		if vpn.SavedPath != "" && vpn.Mode != "openvpn_creds" {
-			wgPath = vpn.SavedPath
+			if vpn.GluetunProvider != "" {
+				provider = vpn.GluetunProvider
+			}
+		} else {
+			// Custom wg0.conf always uses Gluetun's custom wireguard provider so it reads /gluetun/wireguard/wg0.conf directly.
+			provider = "custom"
+			vpnType = "wireguard"
+			if vpn.SavedPath != "" {
+				wgPath = vpn.SavedPath
+			}
 		}
 	}
 

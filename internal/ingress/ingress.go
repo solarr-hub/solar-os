@@ -192,7 +192,11 @@ func (c *CloudflareClient) doJSON(ctx context.Context, method, path string, body
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("cloudflare API %s %s -> HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
+		bodyStr := strings.TrimSpace(string(raw))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || strings.Contains(bodyStr, "9109") || strings.Contains(bodyStr, "10000") {
+			return fmt.Errorf("Cloudflare rejected this API token (HTTP %d). Make sure it is a Custom API Token with Account: Cloudflare Tunnel (Edit) + Zone: Zone (Read) + Zone: DNS (Edit)", resp.StatusCode)
+		}
+		return fmt.Errorf("Cloudflare returned HTTP %d for %s: %s", resp.StatusCode, path, bodyStr)
 	}
 	if out != nil {
 		return json.NewDecoder(resp.Body).Decode(out)

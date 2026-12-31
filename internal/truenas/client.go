@@ -632,7 +632,8 @@ func (c *Client) CreatePool(ctx context.Context, name, topology string, diskName
 		return fmt.Errorf("unsupported ZFS topology: %s", topology)
 	}
 	payload := map[string]any{
-		"name": name,
+		"name":                    name,
+		"allow_duplicate_serials": true,
 		"topology": map[string]any{
 			"data": []map[string]any{
 				{"type": topo, "disks": diskNames},
