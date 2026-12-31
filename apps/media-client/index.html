@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Solar Media</title>
+  <style>
+    :root { color-scheme: dark; --bg:#070a0f; --card:#121722; --border:rgba(255,255,255,0.08); --text:#f8fafc; --muted:#94a3b8; --accent:#f59e0b; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter,system-ui,sans-serif; background:var(--bg); color:var(--text); }
+    nav { display:flex; justify-content:space-between; align-items:center; padding:0.9rem 2rem; background:rgba(7,10,15,0.86); backdrop-filter:blur(14px); position:sticky; top:0; z-index:10; border-bottom:1px solid var(--border); gap:1rem; flex-wrap:wrap; }
+    .brand { font-weight:700; font-size:1.1rem; letter-spacing:-0.02em; }
+    .controls { display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; }
+    input { background:#0e131d; border:1px solid var(--border); color:var(--text); padding:0.45rem 0.7rem; border-radius:7px; font-size:0.84rem; }
+    button { background:var(--accent); color:#090d14; border:0; padding:0.48rem 0.9rem; border-radius:7px; font-weight:600; cursor:pointer; font-size:0.84rem; }
+    .hero { min-height:340px; padding:3rem 2.25rem; background:linear-gradient(180deg, #101624 0%, var(--bg) 100%); border-bottom:1px solid var(--border); display:flex; flex-direction:column; justify-content:flex-end; }
+    .hero h1 { font-size:2.1rem; margin:0 0 0.45rem; letter-spacing:-0.03em; }
+    .hero p { max-width:560px; color:var(--muted); margin:0 0 1rem; font-size:0.92rem; line-height:1.5; }
+    .section { padding:1.75rem 2.25rem; }
+    .section h2 { margin:0 0 1rem; font-size:1.05rem; font-weight:600; color:var(--muted); }
+    .shelf { display:grid; grid-template-columns:repeat(auto-fill, minmax(168px, 1fr)); gap:1rem; }
+    .poster { background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; transition:transform .16s ease, border-color .16s ease; cursor:pointer; }
+    .poster:hover { transform:translateY(-3px); border-color:rgba(245,158,11,0.55); }
+    .thumb { aspect-ratio:2/3; background:#151c2a; background-size:cover; background-position:center; }
+    .p-info { padding:0.65rem; }
+    .p-title { font-weight:600; font-size:0.86rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .p-sub { color:var(--muted); font-size:0.74rem; margin-top:0.2rem; }
+    video { width:100%; max-height:72vh; background:#000; border-radius:10px; margin-top:1rem; display:none; }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="brand">Solar Media</div>
+    <div class="controls">
+      <input id="jfUrl" value="http://localhost:8096" placeholder="Jellyfin server URL" />
+      <input id="jfUser" placeholder="Username" style="width:120px" />
+      <input id="jfPass" type="password" placeholder="Password" style="width:120px" />
+      <button id="connectBtn">Sign In</button>
+    </div>
+  </nav>
+  <section class="hero">
+    <h1 id="heroTitle">Connect to Jellyfin</h1>
+    <p id="heroDesc">Standalone web client for your Jellyfin server.</p>
+    <video id="player" controls playsinline></video>
+  </section>
+  <section class="section">
+    <h2 id="shelfHeading">Library</h2>
+    <div class="shelf" id="shelf"></div>
+  </section>
+  <script>
+    let authToken = '', userId = '', baseUrl = '';
+    window.playItem = (id, name) => {
+      const v = document.getElementById('player');
+      v.style.display = 'block';
+      v.src = `${baseUrl}/Videos/${id}/stream?static=true&api_key=${encodeURIComponent(authToken)}`;
+      v.play();
+      document.getElementById('heroTitle').textContent = name;
+    };
+    document.getElementById('connectBtn').addEventListener('click', async () => {
+      baseUrl = document.getElementById('jfUrl').value.replace(/\/+$/, '');
+      const Username = document.getElementById('jfUser').value;
+      const Pw = document.getElementById('jfPass').value;
+      const res = await fetch(`${baseUrl}/Users/AuthenticateByName`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Emby-Authorization': 'MediaBrowser Client="Solar Media", Device="Web", DeviceId="solar-media-1", Version="1.0.0"'
+        },
+        body: JSON.stringify({ Username, Pw })
+      });
+      if (!res.ok) { alert('Authentication failed (HTTP ' + res.status + ')'); return; }
+      const data = await res.json();
+      authToken = data.AccessToken;
+      userId = data.User.Id;
+      const itemsRes = await fetch(`${baseUrl}/Users/${userId}/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=DateCreated&SortOrder=Descending&Limit=30`, {
+        headers: { 'X-Emby-Token': authToken }
+      });
+      const list = await itemsRes.json();
+      const items = list.Items || [];
+      document.getElementById('heroTitle').textContent = items[0] ? items[0].Name : 'Connected';
+      document.getElementById('heroDesc').textContent = items[0] ? (items[0].Overview || '') : '';
+      document.getElementById('shelfHeading').textContent = `Recently Added (${items.length})`;
+      document.getElementById('shelf').innerHTML = items.map(it =>
+        `<div class="poster" onclick="playItem('${it.Id}','${(it.Name||'').replace(/'/g,'')}')">` +
+        `<div class="thumb" style="background-image:url('${baseUrl}/Items/${it.Id}/Images/Primary?fillHeight=360&quality=90')"></div>` +
+        `<div class="p-info"><div class="p-title">${it.Name}</div><div class="p-sub">${it.ProductionYear || ''}</div></div></div>`
+      ).join('');
+    });
+  </script>
+</body>
+</html>

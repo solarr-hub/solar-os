@@ -1,0 +1,314 @@
+package truenas
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// Config holds connection settings for a live TrueNAS SCALE node (24.10+ / 25.04+ JSON-RPC 2.0 WebSocket API).
+type Config struct {
+	Host               string `json:"host"` // e.g. https://192.168.1.50 or 192.168.1.50
+	APIKey             string `json:"api_key"`
+	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
+}
+
+type SystemInfo struct {
+	Version       string  `json:"version"`
+	Hostname      string  `json:"hostname"`
+	PhysMemBytes  uint64  `json:"physmem"`
+	Model         string  `json:"model"`
+	Cores         int     `json:"cores"`
+	UptimeSeconds float64 `json:"uptime_seconds"`
+}
+
+type Disk struct {
+	Name        string `json:"name"`
+	Identifier  string `json:"identifier"`
+	Model       string `json:"model"`
+	Serial      string `json:"serial"`
+	Size        uint64 `json:"size"`
+	Type        string `json:"type"` // HDD | SSD
+	Pool        string `json:"pool"`
+	Subsystem   string `json:"subsystem"`
+	SectorSize  int    `json:"sectorsize"`
+	Temperature *int   `json:"temperature,omitempty"`
+}
+
+type Pool struct {
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	GUID    string `json:"guid"`
+	Status  string `json:"status"`
+	Healthy bool   `json:"healthy"`
+	Size    uint64 `json:"size"`
+	Alloc   uint64 `json:"allocated"`
+	Free    uint64 `json:"free"`
+}
+
+type SMBShare struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Comment     string `json:"comment"`
+	Enabled     bool   `json:"enabled"`
+	GuestOK     bool   `json:"guestok"`
+	TimeMachine bool   `json:"timemachine"`
+}
+
+type App struct {
+	Name    string `json:"name"`
+	State   string `json:"state"` // RUNNING | STOPPED | DEPLOYING
+	Version string `json:"human_version"`
+	Upgrade bool   `json:"upgrade_available"`
+}
+
+type VirtInstance struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`   // VM | CONTAINER
+	Status string `json:"status"` // RUNNING | STOPPED
+	CPU    string `json:"cpu"`
+	Memory uint64 `json:"memory"`
+}
+
+type Alert struct {
+	UUID      string `json:"uuid"`
+	Level     string `json:"level"` // INFO | WARNING | CRITICAL
+	Formatted string `json:"formatted"`
+	Dismissed bool   `json:"dismissed"`
+}
+
+// Snapshot aggregates live state fetched directly from a connected TrueNAS SCALE instance.
+type Snapshot struct {
+	Connected   bool           `json:"connected"`
+	Host        string         `json:"host,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	System      *SystemInfo    `json:"system,omitempty"`
+	Disks       []Disk         `json:"disks"`
+	Pools       []Pool         `json:"pools"`
+	Shares      []SMBShare     `json:"shares"`
+	Apps        []App          `json:"apps"`
+	Instances   []VirtInstance `json:"instances"`
+	Alerts      []Alert        `json:"alerts"`
+	RefreshedAt time.Time      `json:"refreshed_at"`
+}
+
+// Client speaks TrueNAS SCALE's official JSON-RPC 2.0 WebSocket protocol (/api/current).
+type Client struct {
+	cfg     Config
+	mu      sync.Mutex
+	conn    *websocket.Conn
+	reqID   atomic.Uint64
+	authed  bool
+}
+
+func NewClient(cfg Config) *Client {
+	return &Client{cfg: cfg}
+}
+
+// WebSocketURL converts a user-entered host ("192.168.1.50", "https://nas.local") into the TrueNAS /api/current WS URL.
+func WebSocketURL(host string) (string, error) {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return "", errors.New("TrueNAS host is required")
+	}
+	if strings.HasPrefix(h, "ws://") || strings.HasPrefix(h, "wss://") {
+		if strings.HasSuffix(h, "/api/current") {
+			return h, nil
+		}
+		return strings.TrimRight(h, "/") + "/api/current", nil
+	}
+	scheme := "wss"
+	if strings.HasPrefix(h, "http://") {
+		scheme = "ws"
+		h = strings.TrimPrefix(h, "http://")
+	} else {
+		h = strings.TrimPrefix(h, "https://")
+	}
+	h = strings.TrimRight(h, "/")
+	return fmt.Sprintf("%s://%s/api/current", scheme, h), nil
+}
+
+// Connect dials TrueNAS SCALE and authenticates via auth.login_with_api_key.
+func (c *Client) Connect(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	wsURL, err := WebSocketURL(c.cfg.Host)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.cfg.APIKey) == "" {
+		return errors.New("TrueNAS API key is required")
+	}
+
+	dialOpts := &websocket.DialOptions{
+		HTTPClient: &http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: c.cfg.InsecureSkipVerify},
+			},
+		},
+	}
+	conn, _, err := websocket.Dial(ctx, wsURL, dialOpts)
+	if err != nil {
+		return fmt.Errorf("dial TrueNAS %s: %w", wsURL, err)
+	}
+	conn.SetReadLimit(16 << 20)
+	c.conn = conn
+
+	var ok bool
+	if err := c.callLocked(ctx, "auth.login_with_api_key", []any{c.cfg.APIKey}, &ok); err != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "auth error")
+		c.conn = nil
+		return fmt.Errorf("TrueNAS auth failed: %w", err)
+	}
+	if !ok {
+		_ = conn.Close(websocket.StatusNormalClosure, "auth rejected")
+		c.conn = nil
+		return errors.New("TrueNAS rejected API key")
+	}
+	c.authed = true
+	return nil
+}
+
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return nil
+	}
+	err := c.conn.Close(websocket.StatusNormalClosure, "closing")
+	c.conn = nil
+	c.authed = false
+	return err
+}
+
+// Call executes any TrueNAS SCALE JSON-RPC 2.0 method and decodes the result into out.
+func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil || !c.authed {
+		return errors.New("TrueNAS client not connected")
+	}
+	return c.callLocked(ctx, method, params, out)
+}
+
+func (c *Client) callLocked(ctx context.Context, method string, params any, out any) error {
+	id := c.reqID.Add(1)
+	if params == nil {
+		params = []any{}
+	}
+	reqBytes, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	})
+	if err != nil {
+		return err
+	}
+	if err := c.conn.Write(ctx, websocket.MessageText, reqBytes); err != nil {
+		return err
+	}
+
+	for {
+		_, msg, err := c.conn.Read(ctx)
+		if err != nil {
+			return err
+		}
+		var env struct {
+			ID     uint64          `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(msg, &env); err != nil {
+			continue
+		}
+		if env.ID != id {
+			// Skip asynchronous subscription notifications
+			continue
+		}
+		if env.Error != nil {
+			return fmt.Errorf("TrueNAS RPC %s error %d: %s", method, env.Error.Code, env.Error.Message)
+		}
+		if out != nil && len(env.Result) > 0 {
+			return json.Unmarshal(env.Result, out)
+		}
+		return nil
+	}
+}
+
+// FetchSnapshot queries live system info, disks, ZFS pools, SMB shares, Docker apps, Incus VMs, and alerts.
+func (c *Client) FetchSnapshot(ctx context.Context) Snapshot {
+	snap := Snapshot{
+		Connected:   true,
+		Host:        c.cfg.Host,
+		Disks:       []Disk{},
+		Pools:       []Pool{},
+		Shares:      []SMBShare{},
+		Apps:        []App{},
+		Instances:   []VirtInstance{},
+		Alerts:      []Alert{},
+		RefreshedAt: time.Now().UTC(),
+	}
+
+	var sys SystemInfo
+	if err := c.Call(ctx, "system.info", nil, &sys); err == nil {
+		snap.System = &sys
+	}
+	_ = c.Call(ctx, "disk.query", nil, &snap.Disks)
+	_ = c.Call(ctx, "pool.query", nil, &snap.Pools)
+	_ = c.Call(ctx, "sharing.smb.query", nil, &snap.Shares)
+	_ = c.Call(ctx, "app.query", nil, &snap.Apps)
+	_ = c.Call(ctx, "virt.instance.query", nil, &snap.Instances)
+	_ = c.Call(ctx, "alert.list", nil, &snap.Alerts)
+
+	return snap
+}
+
+func (c *Client) CreateSMBShare(ctx context.Context, name, path string, guestOK, timeMachine bool) error {
+	return c.Call(ctx, "sharing.smb.create", []any{map[string]any{
+		"name":        name,
+		"path":        path,
+		"guestok":     guestOK,
+		"timemachine": timeMachine,
+		"enabled":     true,
+	}}, nil)
+}
+
+func (c *Client) AppAction(ctx context.Context, appName, action string) error {
+	switch action {
+	case "start":
+		return c.Call(ctx, "app.start", []any{appName}, nil)
+	case "stop":
+		return c.Call(ctx, "app.stop", []any{appName}, nil)
+	case "upgrade":
+		return c.Call(ctx, "app.upgrade", []any{appName}, nil)
+	default:
+		return fmt.Errorf("unsupported app action: %s", action)
+	}
+}
+
+func (c *Client) InstanceAction(ctx context.Context, instanceID, action string) error {
+	switch action {
+	case "start":
+		return c.Call(ctx, "virt.instance.start", []any{instanceID}, nil)
+	case "stop":
+		return c.Call(ctx, "virt.instance.stop", []any{instanceID}, nil)
+	default:
+		return fmt.Errorf("unsupported VM/container action: %s", action)
+	}
+}

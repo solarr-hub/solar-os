@@ -1,0 +1,11 @@
+schema_version: 1
+id: solar-media
+name: "Solar Media"
+category: media
+tier: 2
+description: "Standalone modern web client for Jellyfin."
+image: "ghcr.io/solarr-hub/solar-media:latest"
+port: 8097
+preferred_node_role: storage-hub
+expose_public_default: false
+default_subdomain: watch

@@ -8,12 +8,13 @@
 
 - **Name:** **SolarOS** (`github.com/solarr-hub/solar-os`)
 - **License:** MIT (100% free & open source forever — zero paywalls, zero drive caps, zero enterprise nag popups)
-- **What It Is:** A local-first, reformat-proof **Home Server, Multi-Device Cluster & Local AI NAS Platform** built on **Pure Debian (12/13) + OpenZFS + Incus (KVM) + Docker Compose + WireGuard/Tailscale Mesh**.
+- **What It Is:** A local-first, reformat-proof **Home Server, Multi-Device Cluster & Local AI NAS Control Plane** built on **TrueNAS SCALE (24.10+ / 25.04+ official WebSocket API for ZFS, SMB/Time Machine, Docker Compose, Incus VMs, SMART & OS updates)** plus our lightweight **`solar-agent`** for clustering your AI PC and laptops under one **HexOS × Proxmox hybrid dashboard**.
 - **Explicit Non-Goals:**
-  - **NO Proxmox VE dependency** (pure Debian + Incus + Docker so mixed Storage/AI PC/Laptop nodes cluster cleanly without 3-node Corosync quorum fragility).
-  - **NO custom Linux kernel or filesystem** (use official Debian + OpenZFS packages).
-  - **NO rewriting Jellyfin's backend transcoding engine** (manage stock `jellyfin/jellyfin` zero-config under the hood and build our own clean custom Media UI over Jellyfin's REST API).
-  - **NO preloaded piracy sites, trackers, or copyrighted links** (ship clean, legal open-source container orchestration only; users supply their own WireGuard `.conf`, legal discs via ARM, or indexers).
+  - **NO Proxmox VE dependency** as the storage hub (use TrueNAS SCALE for storage/ZFS/Docker/Incus + `solar-agent` for multi-node clustering without 3-node Corosync quorum fragility).
+  - **NO custom Linux kernel or filesystem** (TrueNAS SCALE handles OpenZFS, SMB ACLs, and atomic OS updates).
+  - **NO baking apps into `solar-hub`:** Standalone apps we build (such as the custom Jellyfin client in `apps/media-client/`) MUST live as independent containerized apps, never mixed into the OS dashboard binary.
+  - **NO fake/mock data or marketing slogans in the OS UI:** Never show hardcoded fake disks/GPUs, "100% Free" cards, or "Simulate/Demo" buttons in the Command Deck.
+  - **NO preloaded piracy sites, trackers, or copyrighted links** (clean open-source container orchestration only).
 
 ---
 
