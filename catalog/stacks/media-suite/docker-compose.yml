@@ -75,7 +75,7 @@ services:
     restart: unless-stopped
 
   seerr:
-    image: fallenbagel/jellyseerr:latest
+    image: ghcr.io/seerr-team/seerr:latest
     container_name: solar-seerr
     environment:
       - TZ=${TZ}

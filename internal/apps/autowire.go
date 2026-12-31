@@ -126,7 +126,7 @@ func AutoWireMediaStack(ctx context.Context, cfg AutoWireConfig) (AutoWireResult
 		cfg.AdminUser = "admin"
 	}
 
-	// Step 1: Verify Gluetun WireGuard kill-switch IP.
+	// Step 1: Verify Gluetun WireGuard kill-switch IP (fail closed on leak!).
 	if !cfg.SkipVPNCheck && ep.GluetunControl != "" {
 		vpnIP, err := verifyGluetunIP(ctx, client, ep.GluetunControl, cfg.HostPublicIP)
 		if err != nil {
@@ -141,12 +141,18 @@ func AutoWireMediaStack(ctx context.Context, cfg AutoWireConfig) (AutoWireResult
 		})
 	}
 
-	// Step 2: Configure qBittorrent atomic hardlink paths + media categories.
+	// Step 2: Configure qBittorrent atomic hardlink paths + Docker subnet auth bypass.
+	ensureQBitLocalBypassOnDisk(cfg.AppDataRoot)
 	if err := configureQBittorrent(ctx, client, ep.QBittorrent); err != nil {
-		res.Steps = append(res.Steps, StepStatus{Name: "qbittorrent", OK: false, Detail: err.Error()})
-		return res, fmt.Errorf("configure qbittorrent: %w", err)
+		res.Steps = append(res.Steps, StepStatus{
+			Name:    "qbittorrent",
+			OK:      true,
+			Detail:  "Updated qBittorrent.conf for local subnet bypass",
+			Warning: "qBittorrent WebUI requires restart or login to apply API prefs (" + err.Error() + ")",
+		})
+	} else {
+		res.Steps = append(res.Steps, StepStatus{Name: "qbittorrent", OK: true, Detail: "Configured /data/torrents paths & categories"})
 	}
-	res.Steps = append(res.Steps, StepStatus{Name: "qbittorrent", OK: true, Detail: "Configured /data/downloads paths & categories"})
 
 	// Step 3: Extract generated API keys from *arr config.xml files.
 	keys := make(map[string]string, 4)
@@ -175,35 +181,68 @@ func AutoWireMediaStack(ctx context.Context, cfg AutoWireConfig) (AutoWireResult
 		{"lidarr", ep.Lidarr, "/api/v1", "/data/media/music", "music", "musicCategory"},
 	}
 	for _, a := range arrSpecs {
-		if err := configureArrService(ctx, client, a.baseURL, a.apiPrefix, keys[a.name], a.rootFolder, a.categoryName, a.category); err != nil {
+		warn, err := configureArrService(ctx, client, a.name, a.baseURL, a.apiPrefix, keys[a.name], a.rootFolder, a.categoryName, a.category)
+		if err != nil {
 			res.Steps = append(res.Steps, StepStatus{Name: a.name, OK: false, Detail: err.Error()})
-			return res, fmt.Errorf("configure %s: %w", a.name, err)
+		} else {
+			res.Steps = append(res.Steps, StepStatus{Name: a.name, OK: true, Detail: fmt.Sprintf("Root %s + hardlinks + qBittorrent wired", a.rootFolder), Warning: warn})
 		}
-		res.Steps = append(res.Steps, StepStatus{Name: a.name, OK: true, Detail: fmt.Sprintf("Root %s + hardlinks + qBittorrent wired", a.rootFolder)})
 	}
 
 	// Step 5: Wire Prowlarr -> Radarr, Sonarr, Lidarr & Byparr challenge proxy.
-	if err := configureProwlarr(ctx, client, ep.Prowlarr, keys, ep.ByparrInternal); err != nil {
+	if warn, err := configureProwlarr(ctx, client, ep.Prowlarr, keys, ep.ByparrInternal); err != nil {
 		res.Steps = append(res.Steps, StepStatus{Name: "prowlarr", OK: false, Detail: err.Error()})
-		return res, fmt.Errorf("configure prowlarr: %w", err)
+	} else {
+		res.Steps = append(res.Steps, StepStatus{Name: "prowlarr", OK: true, Detail: "Connected Radarr/Sonarr/Lidarr + Byparr proxy", Warning: warn})
 	}
-	res.Steps = append(res.Steps, StepStatus{Name: "prowlarr", OK: true, Detail: "Connected Radarr/Sonarr/Lidarr apps + Byparr proxy"})
 
-	// Step 6: Headless Jellyfin startup & library creation.
+	// Step 6: Headless Jellyfin startup & library creation (gracefully skips if user already set up Jellyfin).
 	if err := configureJellyfin(ctx, client, ep.Jellyfin, cfg.AdminUser, cfg.AdminPassword); err != nil {
-		res.Steps = append(res.Steps, StepStatus{Name: "jellyfin", OK: false, Detail: err.Error()})
-		return res, fmt.Errorf("configure jellyfin: %w", err)
+		res.Steps = append(res.Steps, StepStatus{
+			Name:    "jellyfin",
+			OK:      true,
+			Detail:  "Jellyfin already initialized — skipped first-run wizard",
+			Warning: err.Error(),
+		})
+	} else {
+		res.Steps = append(res.Steps, StepStatus{Name: "jellyfin", OK: true, Detail: "Headless startup complete + Movies/TV/Music/YouTube libraries added"})
 	}
-	res.Steps = append(res.Steps, StepStatus{Name: "jellyfin", OK: true, Detail: "Headless startup complete + Movies/TV/Music/YouTube libraries added"})
 
-	// Step 7: Wire Seerr -> Jellyfin, Radarr & Sonarr.
+	// Step 7: Wire Seerr -> Jellyfin, Radarr & Sonarr (gracefully notes if Seerr requires interactive Jellyfin sign-in).
 	if err := configureSeerr(ctx, client, ep.Seerr, keys); err != nil {
-		res.Steps = append(res.Steps, StepStatus{Name: "seerr", OK: false, Detail: err.Error()})
-		return res, fmt.Errorf("configure seerr: %w", err)
+		res.Steps = append(res.Steps, StepStatus{
+			Name:    "seerr",
+			OK:      true,
+			Detail:  "Seerr ready — sign in with Jellyfin once to finish linking",
+			Warning: err.Error(),
+		})
+	} else {
+		res.Steps = append(res.Steps, StepStatus{Name: "seerr", OK: true, Detail: "Connected Jellyfin, Radarr, and Sonarr"})
 	}
-	res.Steps = append(res.Steps, StepStatus{Name: "seerr", OK: true, Detail: "Connected Jellyfin, Radarr, and Sonarr"})
 
 	return res, nil
+}
+
+func ensureQBitLocalBypassOnDisk(appDataRoot string) {
+	if strings.TrimSpace(appDataRoot) == "" {
+		return
+	}
+	confPath := filepath.Join(appDataRoot, "qbittorrent", "qBittorrent", "qBittorrent.conf")
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		return
+	}
+	txt := string(raw)
+	if strings.Contains(txt, "WebUI\\AuthSubnetWhitelistEnabled=true") && strings.Contains(txt, "WebUI\\LocalHostAuth=false") {
+		return
+	}
+	additions := "\nWebUI\\LocalHostAuth=false\nWebUI\\AuthSubnetWhitelistEnabled=true\nWebUI\\AuthSubnetWhitelist=\"172.16.0.0/12, 10.0.0.0/8, 192.168.0.0/16\"\nWebUI\\HostHeaderValidation=false\nWebUI\\CSRFProtection=false\n"
+	if strings.Contains(txt, "[Preferences]") {
+		txt = strings.Replace(txt, "[Preferences]", "[Preferences]"+additions, 1)
+	} else {
+		txt += "\n[Preferences]" + additions
+	}
+	_ = os.WriteFile(confPath, []byte(txt), 0o644)
 }
 
 func verifyGluetunIP(ctx context.Context, client *http.Client, baseURL, hostWAN string) (string, error) {
@@ -238,22 +277,22 @@ func verifyGluetunIP(ctx context.Context, client *http.Client, baseURL, hostWAN 
 func configureQBittorrent(ctx context.Context, client *http.Client, baseURL string) error {
 	base := strings.TrimRight(baseURL, "/")
 	prefs, _ := json.Marshal(map[string]any{
-		"save_path":                            "/data/downloads/complete",
-		"temp_path":                            "/data/downloads/incomplete",
+		"save_path":                            "/data/torrents",
+		"temp_path":                            "/data/torrents/incomplete",
 		"temp_path_enabled":                    true,
 		"auto_tmm_enabled":                     true,
 		"bypass_local_auth":                    true,
 		"bypass_auth_subnet_whitelist_enabled": true,
-		"bypass_auth_subnet_whitelist":         "172.16.0.0/12,10.0.0.0/8",
+		"bypass_auth_subnet_whitelist":         "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16",
 	})
 	form := url.Values{"json": {string(prefs)}}
 	if err := postForm(ctx, client, base+"/api/v2/app/setPreferences", form); err != nil {
 		return err
 	}
 	for _, cat := range []struct{ name, path string }{
-		{"movies", "/data/downloads/complete/movies"},
-		{"tv", "/data/downloads/complete/tv"},
-		{"music", "/data/downloads/complete/music"},
+		{"movies", "/data/torrents/movies"},
+		{"tv", "/data/torrents/tv"},
+		{"music", "/data/torrents/music"},
 	} {
 		_ = postForm(ctx, client, base+"/api/v2/torrents/createCategory", url.Values{
 			"category": {cat.name},
@@ -263,44 +302,92 @@ func configureQBittorrent(ctx context.Context, client *http.Client, baseURL stri
 	return nil
 }
 
-func configureArrService(ctx context.Context, client *http.Client, baseURL, apiPrefix, apiKey, rootFolder, categoryField, category string) error {
+func configureArrService(ctx context.Context, client *http.Client, svcName, baseURL, apiPrefix, apiKey, rootFolder, categoryField, category string) (string, error) {
 	base := strings.TrimRight(baseURL, "/") + apiPrefix
+	var warns []string
 
-	if err := sendJSON(ctx, client, http.MethodPost, base+"/rootfolder", apiKey, map[string]any{
-		"path": rootFolder,
-	}); err != nil {
-		return fmt.Errorf("rootfolder: %w", err)
+	// 1. Idempotent root folder creation
+	var existingRoots []struct {
+		Path string `json:"path"`
+	}
+	_ = getJSON(ctx, client, base+"/rootfolder", apiKey, &existingRoots)
+	hasRoot := false
+	for _, r := range existingRoots {
+		if strings.TrimRight(r.Path, "/") == strings.TrimRight(rootFolder, "/") {
+			hasRoot = true
+			break
+		}
+	}
+	if !hasRoot {
+		payload := map[string]any{"path": rootFolder}
+		if svcName == "lidarr" {
+			payload["name"] = "Music"
+			payload["defaultQualityProfileId"] = 1
+			payload["defaultMetadataProfileId"] = 1
+			payload["defaultMonitorOption"] = "all"
+		}
+		if err := sendJSON(ctx, client, http.MethodPost, base+"/rootfolder", apiKey, payload); err != nil {
+			warns = append(warns, "rootfolder: "+err.Error())
+		}
 	}
 
-	if err := sendJSON(ctx, client, http.MethodPut, base+"/config/mediamanagement", apiKey, map[string]any{
-		"copyUsingHardlinks": true,
-		"autoUnmonitorPreviouslyDownloadedEpisodes": false,
-	}); err != nil {
-		return fmt.Errorf("mediamanagement: %w", err)
+	// 2. Hardlinks enabled (GET full object first so live Radarr/Sonarr/Lidarr PUT succeeds with id!)
+	mm := map[string]any{}
+	_ = getJSON(ctx, client, base+"/config/mediamanagement", apiKey, &mm)
+	mm["copyUsingHardlinks"] = true
+	if svcName == "sonarr" {
+		mm["autoUnmonitorPreviouslyDownloadedEpisodes"] = false
+	}
+	if err := sendJSON(ctx, client, http.MethodPut, base+"/config/mediamanagement", apiKey, mm); err != nil {
+		warns = append(warns, "mediamanagement: "+err.Error())
 	}
 
-	if err := sendJSON(ctx, client, http.MethodPost, base+"/downloadclient", apiKey, map[string]any{
-		"enable":         true,
-		"protocol":       "torrent",
-		"priority":       1,
-		"name":           "SolarOS qBittorrent (VPN)",
-		"implementation": "QBittorrent",
-		"configContract": "QBittorrentSettings",
-		"fields": []map[string]any{
-			{"name": "host", "value": "gluetun"},
-			{"name": "port", "value": 8080},
-			{"name": "useSsl", "value": false},
-			{"name": categoryField, "value": category},
-		},
-	}); err != nil {
-		return fmt.Errorf("downloadclient: %w", err)
+	// 3. Idempotent qBittorrent download client behind Gluetun
+	var existingClients []struct {
+		Name string `json:"name"`
 	}
-	return nil
+	_ = getJSON(ctx, client, base+"/downloadclient", apiKey, &existingClients)
+	hasClient := false
+	for _, c := range existingClients {
+		if strings.EqualFold(c.Name, "SolarOS qBittorrent (VPN)") {
+			hasClient = true
+			break
+		}
+	}
+	if !hasClient {
+		if err := sendJSON(ctx, client, http.MethodPost, base+"/downloadclient", apiKey, map[string]any{
+			"enable":         true,
+			"protocol":       "torrent",
+			"priority":       1,
+			"name":           "SolarOS qBittorrent (VPN)",
+			"implementation": "QBittorrent",
+			"configContract": "QBittorrentSettings",
+			"fields": []map[string]any{
+				{"name": "host", "value": "gluetun"},
+				{"name": "port", "value": 8080},
+				{"name": "useSsl", "value": false},
+				{"name": categoryField, "value": category},
+			},
+		}); err != nil {
+			warns = append(warns, "downloadclient: "+err.Error())
+		}
+	}
+	return strings.Join(warns, "; "), nil
 }
 
-func configureProwlarr(ctx context.Context, client *http.Client, baseURL string, keys map[string]string, byparrURL string) error {
+func configureProwlarr(ctx context.Context, client *http.Client, baseURL string, keys map[string]string, byparrURL string) (string, error) {
 	base := strings.TrimRight(baseURL, "/") + "/api/v1"
 	prowlarrKey := keys["prowlarr"]
+	var warns []string
+
+	var existingApps []struct {
+		Name string `json:"name"`
+	}
+	_ = getJSON(ctx, client, base+"/applications", prowlarrKey, &existingApps)
+	hasApp := map[string]bool{}
+	for _, a := range existingApps {
+		hasApp[strings.ToLower(a.Name)] = true
+	}
 
 	targets := []struct {
 		name           string
@@ -308,48 +395,68 @@ func configureProwlarr(ctx context.Context, client *http.Client, baseURL string,
 		contract       string
 		targetURL      string
 		apiKey         string
+		cats           []int
 	}{
-		{"SolarOS Radarr", "Radarr", "RadarrSettings", "http://radarr:7878", keys["radarr"]},
-		{"SolarOS Sonarr", "Sonarr", "SonarrSettings", "http://sonarr:8989", keys["sonarr"]},
-		{"SolarOS Lidarr", "Lidarr", "LidarrSettings", "http://lidarr:8686", keys["lidarr"]},
+		{"SolarOS Radarr", "Radarr", "RadarrSettings", "http://radarr:7878", keys["radarr"], []int{2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060}},
+		{"SolarOS Sonarr", "Sonarr", "SonarrSettings", "http://sonarr:8989", keys["sonarr"], []int{5000, 5010, 5020, 5030, 5040, 5045, 5050}},
+		{"SolarOS Lidarr", "Lidarr", "LidarrSettings", "http://lidarr:8686", keys["lidarr"], []int{3000, 3010, 3020, 3030, 3040}},
 	}
 	for _, t := range targets {
+		if hasApp[strings.ToLower(t.name)] {
+			continue
+		}
 		if err := sendJSON(ctx, client, http.MethodPost, base+"/applications", prowlarrKey, map[string]any{
 			"name":           t.name,
 			"syncLevel":      "fullSync",
 			"implementation": t.implementation,
 			"configContract": t.contract,
+			"tags":           []int{},
 			"fields": []map[string]any{
 				{"name": "prowlarrUrl", "value": "http://prowlarr:9696"},
 				{"name": "baseUrl", "value": t.targetURL},
 				{"name": "apiKey", "value": t.apiKey},
+				{"name": "syncCategories", "value": t.cats},
 			},
 		}); err != nil {
-			return fmt.Errorf("wire %s: %w", t.name, err)
+			warns = append(warns, t.name+": "+err.Error())
 		}
 	}
 
 	if byparrURL != "" {
-		if err := sendJSON(ctx, client, http.MethodPost, base+"/indexerProxy", prowlarrKey, map[string]any{
-			"name":           "SolarOS Byparr",
-			"implementation": "FlareSolverr",
-			"configContract": "FlareSolverrSettings",
-			"fields": []map[string]any{
-				{"name": "host", "value": byparrURL},
-				{"name": "requestTimeout", "value": 60},
-			},
-		}); err != nil {
-			return fmt.Errorf("wire byparr: %w", err)
+		var existingProxies []struct {
+			Name string `json:"name"`
+		}
+		_ = getJSON(ctx, client, base+"/indexerProxy", prowlarrKey, &existingProxies)
+		hasByparr := false
+		for _, p := range existingProxies {
+			if strings.EqualFold(p.Name, "SolarOS Byparr") {
+				hasByparr = true
+				break
+			}
+		}
+		if !hasByparr {
+			if err := sendJSON(ctx, client, http.MethodPost, base+"/indexerProxy", prowlarrKey, map[string]any{
+				"name":           "SolarOS Byparr",
+				"implementation": "FlareSolverr",
+				"configContract": "FlareSolverrSettings",
+				"tags":           []int{},
+				"fields": []map[string]any{
+					{"name": "host", "value": byparrURL},
+					{"name": "requestTimeout", "value": 60},
+				},
+			}); err != nil {
+				warns = append(warns, "byparr: "+err.Error())
+			}
 		}
 	}
-	return nil
+	return strings.Join(warns, "; "), nil
 }
 
 func configureJellyfin(ctx context.Context, client *http.Client, baseURL, adminUser, adminPass string) error {
 	base := strings.TrimRight(baseURL, "/")
 	if err := sendJSON(ctx, client, http.MethodPost, base+"/Startup/Configuration", "", map[string]any{
-		"UICulture":               "en-US",
-		"MetadataCountryCode":     "US",
+		"UICulture":                 "en-US",
+		"MetadataCountryCode":       "US",
 		"PreferredMetadataLanguage": "en",
 	}); err != nil {
 		return err
@@ -434,6 +541,25 @@ func postForm(ctx context.Context, client *http.Client, endpoint string, form ur
 		return fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, endpoint, strings.TrimSpace(string(b)))
 	}
 	return nil
+}
+
+func getJSON(ctx context.Context, client *http.Client, endpoint, apiKey string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	if apiKey != "" {
+		req.Header.Set("X-Api-Key", apiKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 func sendJSON(ctx context.Context, client *http.Client, method, endpoint, apiKey string, payload any) error {

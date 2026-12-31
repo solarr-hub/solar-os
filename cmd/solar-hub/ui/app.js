@@ -266,7 +266,92 @@ function renderTrueNASViews() {
   }
 }
 
+const BUNDLED_ICONS = {
+  'solar-media': '/ui/icons/solar-media.svg',
+  'jellyfin': '/ui/icons/jellyfin.svg',
+  'immich': '/ui/icons/immich.svg',
+  'seerr': '/ui/icons/seerr.svg',
+  'jellyseerr': '/ui/icons/seerr.svg',
+  'qbittorrent': '/ui/icons/qbittorrent.svg',
+  'qui': '/ui/icons/qui.svg',
+  'prowlarr': '/ui/icons/prowlarr.svg',
+  'radarr': '/ui/icons/radarr.svg',
+  'sonarr': '/ui/icons/sonarr.svg',
+  'lidarr': '/ui/icons/lidarr.svg',
+  'bazarr': '/ui/icons/bazarr.svg',
+  'profilarr': '/ui/icons/profilarr.svg',
+  'pinchflat': '/ui/icons/pinchflat.png',
+  'adguard-home': '/ui/icons/adguard-home.svg',
+  'vaultwarden': '/ui/icons/vaultwarden.svg',
+  'ollama': '/ui/icons/ollama.svg',
+  'open-webui': '/ui/icons/open-webui.svg',
+  'paperless-ngx': '/ui/icons/paperless-ngx.svg',
+  'nextcloud': '/ui/icons/nextcloud.svg',
+  'audiobookshelf': '/ui/icons/audiobookshelf.svg',
+  'navidrome': '/ui/icons/navidrome.svg',
+  'home-assistant': '/ui/icons/home-assistant.svg',
+  'minecraft': '/ui/icons/minecraft.svg',
+  'plex': '/ui/icons/plex.svg',
+  'uptime-kuma': '/ui/icons/uptime-kuma.svg',
+  'actual-budget': '/ui/icons/actual-budget.svg',
+  'mealie': '/ui/icons/mealie.svg',
+  'syncthing': '/ui/icons/syncthing.svg',
+  'romm': '/ui/icons/romm.svg',
+  'frigate': '/ui/icons/frigate.svg',
+  'hoarder': '/ui/icons/hoarder.svg',
+  'karakeep': '/ui/icons/hoarder.svg',
+  'ollama-openwebui': '/ui/icons/ollama.svg',
+  'pocket-id': '/ui/icons/pocket-id.svg',
+  'beszel': '/ui/icons/beszel.svg',
+  'scrutiny': '/ui/icons/scrutiny.svg',
+  'pairdrop': '/ui/icons/pairdrop.png',
+  'homebox': '/ui/icons/homebox.svg',
+  'convertx': '/ui/icons/convertx.png',
+  'peanut': '/ui/icons/peanut.svg',
+  'messer-swipe': '/ui/icons/messer-swipe.svg'
+};
+const INVERT_DARK_ICONS = new Set(['ollama', 'ollama-openwebui', 'vaultwarden']);
+
+function iconMarkup(slug, label) {
+  const key = (slug || '').toLowerCase();
+  const src = BUNDLED_ICONS[key];
+  if (src) {
+    const style = INVERT_DARK_ICONS.has(key) ? ' style="filter:invert(1) brightness(1.15);"' : '';
+    return `<img src="${src}" alt="${label || slug}" loading="lazy"${style} />`;
+  }
+  const ch = ((label || slug || 'A')[0] || 'A').toUpperCase();
+  return `<span style="font-weight:800;font-size:15px;color:#fbbf24;">${ch}</span>`;
+}
+
 function renderCatalog() {
+  const installed = new Set(((state.truenas || {}).apps || []).map(a => (a.name || '').toLowerCase()));
+  const stacks = state.catalog.stacks || [];
+  const stacksEl = document.getElementById('curatedStacksGrid');
+  if (stacksEl) {
+    stacksEl.innerHTML = stacks.map(s => {
+      const isInstalled = installed.has((s.app_name || '').toLowerCase());
+      const iconsHTML = (s.icons || []).slice(0, 7).map(ic => `<div class="stack-ico-pill" title="${ic}">${iconMarkup(ic, ic)}</div>`).join('');
+      return `
+        <div class="stack-card" style="--stack-accent:${s.accent || '#f59e0b'}">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+            <div class="stack-icons">${iconsHTML}</div>
+            ${isInstalled ? `<span class="badge ok">Running</span>` : `<span class="badge info">${(s.apps||[]).length} apps</span>`}
+          </div>
+          <div>
+            <div style="font-size:16px;font-weight:800;letter-spacing:-0.02em;">${s.name}</div>
+            <div class="stack-replaces" style="margin-top:6px;">Replaces ${s.replaces}</div>
+            <div style="font-size:12.5px;color:var(--muted);line-height:1.5;margin-top:8px;">${s.description}</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);margin-top:auto;">
+            <span style="font-size:11.5px;color:var(--dim);font-family:monospace;">${(s.ports||[]).join(' ')}</span>
+            ${isInstalled
+              ? `<button class="btn ghost sm" onclick="switchView('summary')">Open on Home &rarr;</button>`
+              : `<button class="btn sm" onclick="openDeploy('stack','${s.id}','${s.app_name}')">Install Stack</button>`}
+          </div>
+        </div>`;
+    }).join('');
+  }
+
   const apps = state.catalog.apps || [];
   const cats = ['all', ...new Set(apps.map(a => a.category))];
   document.getElementById('appFilterBar').innerHTML = cats.map(c => `<button class="chip ${state.category===c?'active':''}" onclick="setCategory('${c}')">${c.charAt(0).toUpperCase()+c.slice(1)}</button>`).join('');
@@ -274,7 +359,7 @@ function renderCatalog() {
   const filtered = apps.filter(a => (state.category === 'all' || a.category === state.category) && (!q || a.name.toLowerCase().includes(q) || a.description.toLowerCase().includes(q)));
 
   document.getElementById('appCatalogGrid').innerHTML = filtered.map(a =>
-    `<div class="app-tile"><div class="app-head"><div class="app-name">${a.name}</div><span class="badge info">${a.category}</span></div>` +
+    `<div class="app-tile"><div class="app-head"><div style="display:flex;align-items:center;gap:10px;"><div class="cat-ico">${iconMarkup(a.id, a.name)}</div><div class="app-name">${a.name}</div></div><span class="badge info">${a.category}</span></div>` +
     `<div class="app-desc">${a.description}</div>` +
     `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${a.port ? ':' + a.port : 'stack'}</span><button class="btn ghost sm" onclick="openDeploy('catalog','${a.id}','${a.name.replace(/'/g,'')}')">Install</button></div></div>`
   ).join('');
@@ -411,58 +496,75 @@ function renderHome() {
 
   if (installed.has('solar-media')) {
     everyday.push({
-      name: 'Solar Media', desc: 'Watch your movies, TV shows & music in a clean player.',
-      url: mkUrl(8097), grad: 'linear-gradient(135deg,#f59e0b,#ea580c)', glow: 'rgba(245,158,11,0.48)',
-      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 3 20 12 6 21 6 3" fill="currentColor"/></svg>'
+      iconId: 'solar-media', name: 'Solar Media', desc: 'Watch your movies, TV shows & music in a clean player.',
+      url: mkUrl(8097), glow: 'rgba(245,158,11,0.5)'
     });
   }
   if (installed.has('immich')) {
     everyday.push({
-      name: 'Photos', desc: 'Private phone backup with local AI face & keyword search (Immich).',
-      url: mkUrl(2283), grad: 'linear-gradient(135deg,#ec4899,#8b5cf6)', glow: 'rgba(236,72,153,0.45)',
-      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>'
+      iconId: 'immich', name: 'Immich Photos', desc: 'Private phone backup with local AI face & keyword search.',
+      url: mkUrl(2283), glow: 'rgba(236,72,153,0.48)'
     });
   }
   if (installed.has('solar-media-suite')) {
     everyday.push(
       {
-        name: 'Requests', desc: 'Search & request new movies or TV episodes with one tap (Seerr).',
-        url: mkUrl(5055), grad: 'linear-gradient(135deg,#8b5cf6,#6366f1)', glow: 'rgba(139,92,246,0.45)',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>'
+        iconId: 'seerr', name: 'Seerr', desc: 'Search & request new movies or TV episodes with one tap.',
+        url: mkUrl(5055), glow: 'rgba(139,92,246,0.48)'
       },
       {
-        name: 'Jellyfin', desc: 'Manage your media libraries, users, and TV app connections.',
-        url: mkUrl(8096), grad: 'linear-gradient(135deg,#3b82f6,#7c3aed)', glow: 'rgba(99,102,241,0.48)',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>'
+        iconId: 'jellyfin', name: 'Jellyfin', desc: 'Manage your media libraries, users, and TV app connections.',
+        url: mkUrl(8096), glow: 'rgba(99,102,241,0.48)'
       },
       {
-        name: 'YouTube Archive', desc: 'Auto-download favorite YouTube channels & podcasts (Pinchflat).',
-        url: mkUrl(8945), grad: 'linear-gradient(135deg,#ef4444,#f97316)', glow: 'rgba(239,68,68,0.45)',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="4"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor"/></svg>'
+        iconId: 'pinchflat', name: 'Pinchflat', desc: 'Auto-download favorite YouTube channels & podcasts.',
+        url: mkUrl(8945), glow: 'rgba(239,68,68,0.45)'
       },
       {
-        name: 'Downloads', desc: 'VPN-protected download dashboard powered by Qui & Mullvad.',
-        url: mkUrl(7476), grad: 'linear-gradient(135deg,#10b981,#059669)', glow: 'rgba(16,185,129,0.45)',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
+        iconId: 'qui', name: 'Qui Downloads', desc: 'VPN-protected download dashboard powered by Mullvad.',
+        url: mkUrl(7476), glow: 'rgba(16,185,129,0.45)'
       }
     );
     automation.push(
-      { name: 'Prowlarr', sub: 'Indexers · :9696', url: mkUrl(9696) },
-      { name: 'Radarr', sub: 'Movies · :7878', url: mkUrl(7878) },
-      { name: 'Sonarr', sub: 'TV Shows · :8989', url: mkUrl(8989) },
-      { name: 'Lidarr', sub: 'Music · :8686', url: mkUrl(8686) },
-      { name: 'Bazarr', sub: 'Subtitles · :6767', url: mkUrl(6767) },
-      { name: 'Profilarr', sub: 'Quality Profiles · :6868', url: mkUrl(6868) },
-      { name: 'qBittorrent', sub: 'VPN Client · :8080', url: mkUrl(8080) }
+      { iconId: 'prowlarr', name: 'Prowlarr', sub: 'Indexers · :9696', url: mkUrl(9696) },
+      { iconId: 'radarr', name: 'Radarr', sub: 'Movies · :7878', url: mkUrl(7878) },
+      { iconId: 'sonarr', name: 'Sonarr', sub: 'TV Shows · :8989', url: mkUrl(8989) },
+      { iconId: 'lidarr', name: 'Lidarr', sub: 'Music · :8686', url: mkUrl(8686) },
+      { iconId: 'bazarr', name: 'Bazarr', sub: 'Subtitles · :6767', url: mkUrl(6767) },
+      { iconId: 'profilarr', name: 'Profilarr', sub: 'Profiles · :6868', url: mkUrl(6868) },
+      { iconId: 'qbittorrent', name: 'qBittorrent', sub: 'VPN Client · :8080', url: mkUrl(8080) }
     );
   }
-  // Include any extra installed catalog apps cleanly
+  if (installed.has('solar-ai-chat')) {
+    everyday.push({
+      iconId: 'open-webui', name: 'Open WebUI', desc: 'Private local ChatGPT alternative powered by Ollama.',
+      url: mkUrl(3000), glow: 'rgba(139,92,246,0.48)'
+    });
+  }
+  if (installed.has('solar-privacy')) {
+    everyday.push(
+      { iconId: 'adguard-home', name: 'AdGuard Home', desc: 'Network-wide ad & tracker blocker.', url: mkUrl(3080), glow: 'rgba(16,185,129,0.48)' },
+      { iconId: 'vaultwarden', name: 'Vaultwarden', desc: 'Private Bitwarden-compatible password vault.', url: mkUrl(8222), glow: 'rgba(59,130,246,0.48)' }
+    );
+  }
+  if (installed.has('solar-docs-cloud')) {
+    everyday.push(
+      { iconId: 'paperless-ngx', name: 'Paperless-ngx', desc: 'Searchable OCR archive for PDFs & receipts.', url: mkUrl(8001), glow: 'rgba(34,197,94,0.45)' },
+      { iconId: 'syncthing', name: 'Syncthing', desc: 'Real-time cross-device folder sync.', url: mkUrl(8384), glow: 'rgba(14,165,233,0.45)' }
+    );
+  }
+  if (installed.has('solar-home-life')) {
+    everyday.push(
+      { iconId: 'home-assistant', name: 'Home Assistant', desc: 'Local smart-home hub & automations.', url: mkUrl(8123), glow: 'rgba(6,182,212,0.48)' },
+      { iconId: 'mealie', name: 'Mealie', desc: 'Self-hosted recipes & weekly meal planner.', url: mkUrl(9925), glow: 'rgba(245,158,11,0.48)' },
+      { iconId: 'uptime-kuma', name: 'Uptime Kuma', desc: 'Live service uptime & status alerts.', url: mkUrl(3001), glow: 'rgba(34,197,94,0.48)' }
+    );
+  }
+  // Include any extra installed single catalog apps cleanly
   for (const a of (state.catalog.apps || [])) {
     if (installed.has(a.id.toLowerCase()) && a.port && !['immich','solar-media'].includes(a.id)) {
       everyday.push({
-        name: a.name, desc: a.description, url: mkUrl(a.port),
-        grad: 'linear-gradient(135deg,#0ea5e9,#2563eb)', glow: 'rgba(14,165,233,0.45)',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>'
+        iconId: a.id, name: a.name, desc: a.description, url: mkUrl(a.port), glow: 'rgba(14,165,233,0.45)'
       });
     }
   }
@@ -471,7 +573,7 @@ function renderHome() {
   grid.innerHTML = everyday.map(app => `
     <a class="launch-card" href="${app.url}" target="_blank" rel="noopener" style="--glow:${app.glow}">
       <div class="launch-top">
-        <div class="launch-ico" style="background:${app.grad}">${app.icon}</div>
+        <div class="launch-ico">${iconMarkup(app.iconId, app.name)}</div>
         <span class="launch-open">Open &nearr;</span>
       </div>
       <div>
@@ -481,9 +583,9 @@ function renderHome() {
     </a>
   `).join('') + `
     <button type="button" class="launch-card add-tile" onclick="switchView('apps')">
-      <div style="width:42px;height:42px;border-radius:12px;background:rgba(245,158,11,0.14);color:#fbbf24;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;">+</div>
-      <div style="font-weight:700;font-size:14.5px;margin-top:4px;">Add More Apps</div>
-      <div style="font-size:12px;color:var(--muted);">Browse 20+ self-hosted apps &amp; games</div>
+      <div style="width:44px;height:44px;border-radius:13px;background:rgba(245,158,11,0.14);color:#fbbf24;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;">+</div>
+      <div style="font-weight:700;font-size:14.5px;margin-top:4px;">Install Stacks &amp; Apps</div>
+      <div style="font-size:12px;color:var(--muted);">Pick 1-click stacks or individual apps</div>
     </button>
   `;
 
@@ -493,7 +595,10 @@ function renderHome() {
     document.getElementById('homeAutoCount').textContent = automation.length;
     document.getElementById('homeAutoGrid').innerHTML = automation.map(t => `
       <a class="mini-launch" href="${t.url}" target="_blank" rel="noopener">
-        <div><div class="mini-launch-title">${t.name}</div><div class="mini-launch-sub">${t.sub}</div></div>
+        <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+          <div class="mini-ico">${iconMarkup(t.iconId, t.name)}</div>
+          <div style="min-width:0;"><div class="mini-launch-title">${t.name}</div><div class="mini-launch-sub">${t.sub}</div></div>
+        </div>
         <span style="color:var(--muted);font-size:12px;">&nearr;</span>
       </a>
     `).join('');

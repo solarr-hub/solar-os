@@ -39,7 +39,7 @@ import (
 	"github.com/solarr-hub/solar-os/internal/wizard"
 )
 
-//go:embed ui/*
+//go:embed ui
 var uiFS embed.FS
 
 type cfSavedConfig struct {
@@ -243,7 +243,7 @@ func main() {
 
 	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.9.0"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.9.5"})
 	})
 
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
@@ -798,6 +798,20 @@ func main() {
 				return
 			}
 			composeYAML = apps.RenderGameCompose(*found, appName, req.PoolMount, req.RAMGB, req.Port, req.MCLoader)
+		case "stack":
+			var savedVPN apps.WireGuardConfig
+			var vpnPtr *apps.WireGuardConfig
+			if ok, _ := sqlDB.GetSetting("media_vpn_config", &savedVPN); ok && savedVPN.SavedPath != "" {
+				vpnPtr = &savedVPN
+			}
+			prepareSolarHostDirs(req.PoolMount)
+			resolvedName, y, err := apps.RenderCuratedStackCompose(req.ID, req.PoolMount, req.TZ, *mediaTemplate, vpnPtr)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			appName = resolvedName
+			composeYAML = y
 		case "media-suite":
 			appName = "solar-media-suite"
 			var savedVPN apps.WireGuardConfig
@@ -1174,9 +1188,10 @@ func main() {
 	mux.HandleFunc("GET /api/v1/catalog", func(w http.ResponseWriter, r *http.Request) {
 		appList, _ := apps.LoadCatalogDirectory(*catalogDir)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"apps":  appList,
-			"games": arcade.BuiltinGameBlueprints(),
-			"vms":   vms.CuratedVMTemplates(),
+			"stacks": apps.CuratedStacks(),
+			"apps":   appList,
+			"games":  arcade.BuiltinGameBlueprints(),
+			"vms":    vms.CuratedVMTemplates(),
 		})
 	})
 	mux.HandleFunc("POST /api/v1/catalog/wrap-compose", func(w http.ResponseWriter, r *http.Request) {
