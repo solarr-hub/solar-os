@@ -14,6 +14,71 @@ const state = {
   autoOpen: false
 };
 let metricsTimer = null;
+let fastPollTimer = null;
+const knownTaskStatus = {};
+
+function toast(msg, kind = 'info') {
+  const stack = document.getElementById('toastStack');
+  if (!stack) return;
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  const dotCls = kind === 'ok' ? 'ok' : (kind === 'err' ? 'err' : 'warn');
+  el.innerHTML = `<span class="dot ${dotCls}" style="margin-top:4px;"></span><div style="flex:1;line-height:1.45;">${msg}</div>`;
+  el.onclick = () => el.remove();
+  stack.appendChild(el);
+  setTimeout(() => { if (el.parentNode) el.remove(); }, kind === 'err' ? 6500 : 4200);
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast('Copied to clipboard!', 'ok');
+  } catch (e) {
+    toast('Could not copy automatically — select the text manually', 'err');
+  }
+}
+
+async function withBusy(btn, label, fn) {
+  if (!btn || btn.disabled) return;
+  const orig = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> ${label}`;
+  try {
+    await fn();
+  } catch (e) {
+    toast(e && e.message ? e.message : 'Request failed', 'err');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = orig;
+  }
+}
+
+async function apiAction(url, opts, okMsg) {
+  try {
+    const res = await fetch(url, opts);
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      toast(d.error || `Request failed (HTTP ${res.status})`, 'err');
+      return { ok: false, data: d };
+    }
+    if (okMsg) toast(okMsg, 'ok');
+    return { ok: true, data: d };
+  } catch (e) {
+    toast('Connection error: ' + (e.message || 'unreachable'), 'err');
+    return { ok: false, data: {} };
+  }
+}
 
 const CIRC = 2 * Math.PI * 25;
 
@@ -73,6 +138,7 @@ function closeModals() {
 
 document.getElementById('brandHomeBtn').addEventListener('click', () => switchView('summary'));
 document.getElementById('openActivityBtn').addEventListener('click', () => document.getElementById('activityDrawer').classList.add('open'));
+document.getElementById('liveJobBar').addEventListener('click', () => document.getElementById('activityDrawer').classList.add('open'));
 document.getElementById('closeActivityBtn').addEventListener('click', () => document.getElementById('activityDrawer').classList.remove('open'));
 document.getElementById('activityDrawer').addEventListener('click', e => { if (e.target.id === 'activityDrawer') e.target.classList.remove('open'); });
 document.querySelectorAll('.nav-item').forEach(b => b.addEventListener('click', () => switchView(b.dataset.view)));
@@ -403,6 +469,29 @@ function renderTasks() {
   document.getElementById('tasksTableBody').innerHTML = list.map(t =>
     `<tr><td style="color:var(--dim);white-space:nowrap;">${new Date(t.started_at).toLocaleTimeString()}</td><td><div style="font-weight:600;">${t.action}</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${t.output || t.node}</div></td><td style="text-align:right;"><span class="badge ${t.status}">${t.status}</span></td></tr>`
   ).join('') || '<tr><td colspan="3" style="color:var(--muted);">No recent activity yet.</td></tr>';
+
+  // Surface live running job progress pill + fire completion toasts automatically!
+  const running = list.filter(t => t.status === 'running');
+  for (const t of list) {
+    const prev = knownTaskStatus[t.id];
+    if (prev === 'running' && t.status !== 'running') {
+      if (t.status === 'ok') toast(`${t.action}: ${t.output || 'Done!'}`, 'ok');
+      else if (t.status === 'error') toast(`${t.action} failed: ${t.output || 'Check Activity log'}`, 'err');
+    }
+    knownTaskStatus[t.id] = t.status;
+  }
+  const bar = document.getElementById('liveJobBar');
+  if (bar) {
+    if (running.length > 0) {
+      bar.classList.add('open');
+      document.getElementById('liveJobTitle').textContent = running[0].action + (running.length > 1 ? ` (+${running.length - 1} more)` : '');
+      document.getElementById('liveJobDetail').textContent = running[0].output || 'Running in background...';
+      if (!fastPollTimer) fastPollTimer = setInterval(refreshAll, 2500);
+    } else {
+      bar.classList.remove('open');
+      if (fastPollTimer) { clearInterval(fastPollTimer); fastPollTimer = null; }
+    }
+  }
 }
 
 function getGreeting() {
@@ -676,15 +765,30 @@ async function loadAIStatus() {
 }
 
 window.forceReindex = async (shareId) => {
-  await fetch('/api/v1/ai/force-reindex', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({share_id: shareId}) });
+  toast(`Re-indexing '${shareId}' locally...`, 'info');
+  await apiAction('/api/v1/ai/force-reindex', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({share_id: shareId}) }, `Re-index started for '${shareId}'`);
   loadAIStatus();
 };
 
 // Actions exposed to onclick
 window.setCategory = c => { state.category = c; renderCatalog(); };
-window.tnAppAct = async (name, action) => { await fetch(`/api/v1/truenas/apps/${encodeURIComponent(name)}/${action}`, { method: 'POST' }); await refreshAll(); };
-window.tnSvcAct = async (name, action) => { await fetch(`/api/v1/truenas/services/${encodeURIComponent(name)}/${action}`, { method: 'POST' }); await refreshAll(); };
-window.tnVmAct = async (id, action) => { await fetch(`/api/v1/truenas/vms/${encodeURIComponent(id)}/${action}`, { method: 'POST' }); await refreshAll(); };
+window.tnAppAct = async (name, action) => {
+  if (action === 'delete' && !confirm(`Delete app '${name}'? (Your ZFS data folders in /mnt/.../solar stay safe.)`)) return;
+  toast(`Running ${action} on ${name}...`, 'info');
+  await apiAction(`/api/v1/truenas/apps/${encodeURIComponent(name)}/${action}`, { method: 'POST' });
+  await refreshAll();
+};
+window.tnSvcAct = async (name, action) => {
+  toast(`${action.charAt(0).toUpperCase()+action.slice(1)}ing ${name.toUpperCase()}...`, 'info');
+  await apiAction(`/api/v1/truenas/services/${encodeURIComponent(name)}/${action}`, { method: 'POST' }, `${name.toUpperCase()} ${action} completed`);
+  await refreshAll();
+};
+window.tnVmAct = async (id, action) => {
+  if (action === 'delete' && !confirm(`Delete VM '${id}'?`)) return;
+  toast(`Running ${action} on VM ${id}...`, 'info');
+  await apiAction(`/api/v1/truenas/vms/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, `VM ${id}: ${action} complete`);
+  await refreshAll();
+};
 
 let currentLogsApp = '';
 window.openAppLogs = async (appName) => {
@@ -765,11 +869,28 @@ document.getElementById('ripApplyBtn').addEventListener('click', async () => {
     : `<div style="color:var(--err);">${d.error}</div>`;
   loadRipBatches(); refreshAll();
 });
-window.scrubPool = async (id) => { await fetch(`/api/v1/truenas/pools/${id}/scrub`, { method: 'POST' }); await refreshAll(); };
-window.initSolarPool = async (name) => { await fetch(`/api/v1/truenas/pools/${encodeURIComponent(name)}/init-solar`, { method: 'POST' }); await refreshAll(); };
-window.deleteShare = async (id) => { await fetch(`/api/v1/truenas/shares/${id}`, { method: 'DELETE' }); await refreshAll(); };
-window.dismissAlert = async (uuid) => { await fetch(`/api/v1/truenas/alerts/${encodeURIComponent(uuid)}/dismiss`, { method: 'POST' }); await refreshAll(); };
-window.deletePeer = async (id) => { await fetch(`/api/v1/backup/peers/${encodeURIComponent(id)}`, { method: 'DELETE' }); await refreshAll(); };
+window.scrubPool = async (id) => {
+  await apiAction(`/api/v1/truenas/pools/${id}/scrub`, { method: 'POST' }, 'ZFS scrub started in background');
+  await refreshAll();
+};
+window.initSolarPool = async (name) => {
+  toast(`Initializing SolarOS datasets on '${name}'...`, 'info');
+  await apiAction(`/api/v1/truenas/pools/${encodeURIComponent(name)}/init-solar`, { method: 'POST' }, `SolarOS folders ready on '${name}'`);
+  await refreshAll();
+};
+window.deleteShare = async (id) => {
+  if (!confirm('Remove this shared folder? (Files on disk are not deleted.)')) return;
+  await apiAction(`/api/v1/truenas/shares/${id}`, { method: 'DELETE' }, 'Shared folder removed');
+  await refreshAll();
+};
+window.dismissAlert = async (uuid) => {
+  await apiAction(`/api/v1/truenas/alerts/${encodeURIComponent(uuid)}/dismiss`, { method: 'POST' }, 'Alert dismissed');
+  await refreshAll();
+};
+window.deletePeer = async (id) => {
+  await apiAction(`/api/v1/backup/peers/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Buddy peer removed');
+  await refreshAll();
+};
 window.openSnapModal = () => {
   const ds = (state.truenas.pools || [])[0] ? `${state.truenas.pools[0].name}/solar` : 'tank/solar';
   document.getElementById('snapDataset').value = ds;
@@ -779,11 +900,12 @@ window.openSnapModal = () => {
 };
 window.rollbackSnap = async (id) => {
   if (!confirm(`Roll back ZFS dataset to snapshot ${id}? Changes since this snapshot will be discarded.`)) return;
-  await fetch('/api/v1/truenas/snapshots/rollback', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ snapshot_id: id }) });
+  await apiAction('/api/v1/truenas/snapshots/rollback', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ snapshot_id: id }) }, `Rolled back to ${id}`);
   await refreshAll();
 };
 window.deleteSnap = async (id) => {
-  await fetch('/api/v1/truenas/snapshots', { method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ snapshot_id: id }) });
+  if (!confirm(`Delete snapshot ${id}?`)) return;
+  await apiAction('/api/v1/truenas/snapshots', { method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ snapshot_id: id }) }, `Deleted snapshot ${id}`);
   await refreshAll();
 };
 window.installModrinthMod = async (projectId, title) => {
@@ -813,16 +935,14 @@ window.installModrinthMod = async (projectId, title) => {
   refreshAll();
 };
 window.deployCloudflared = async () => {
-  const res = await fetch('/api/v1/truenas/apps/deploy', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({kind: 'cloudflared'}) });
-  const d = await res.json();
-  if (!res.ok) alert(d.error || 'Deploy failed');
-  refreshAll();
+  const r = await apiAction('/api/v1/truenas/apps/deploy', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({kind: 'cloudflared'}) }, 'Starting Cloudflare Tunnel container...');
+  if (r.ok) refreshAll();
 };
 window.openDeploy = (kind, id, title, ram, port) => {
   document.getElementById('depKind').value = kind;
   document.getElementById('depId').value = id;
-  document.getElementById('depTitle').textContent = 'Deploy ' + title;
-  document.getElementById('depName').value = id;
+  document.getElementById('depTitle').textContent = 'Install ' + title;
+  document.getElementById('depName').value = (kind === 'stack' ? title : id);
   document.getElementById('depPool').value = defaultPoolMount();
   document.getElementById('depGameFields').style.display = kind === 'game' ? 'block' : 'none';
   if (ram) document.getElementById('depRam').value = ram;
@@ -908,9 +1028,9 @@ document.getElementById('truenasPill').addEventListener('click', () => {
   document.getElementById('joinCmdBox').textContent = `solar-agent --hub ${location.origin} --token ${tok.token} --role ai-compute`;
   refreshAll();
 }));
-document.getElementById('copyJoinBtn').addEventListener('click', () => navigator.clipboard.writeText(document.getElementById('joinCmdBox').textContent));
+document.getElementById('copyJoinBtn').addEventListener('click', () => copyText(document.getElementById('joinCmdBox').textContent));
 
-document.getElementById('tnSubmitBtn').addEventListener('click', async () => {
+document.getElementById('tnSubmitBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Connecting...', async () => {
   const errEl = document.getElementById('tnError'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/truenas/connect', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -918,10 +1038,11 @@ document.getElementById('tnSubmitBtn').addEventListener('click', async () => {
   });
   const data = await res.json();
   if (!res.ok) { errEl.textContent = data.error || 'Connection failed'; errEl.style.display = 'block'; return; }
+  toast('Storage engine connected!', 'ok');
   closeModals(); refreshAll();
-});
+}));
 document.getElementById('tnDisconnectBtn').addEventListener('click', async () => {
-  await fetch('/api/v1/truenas/disconnect', { method: 'POST' });
+  await apiAction('/api/v1/truenas/disconnect', { method: 'POST' }, 'Disconnected');
   closeModals(); refreshAll();
 });
 
@@ -929,33 +1050,35 @@ document.getElementById('openCreatePoolBtn').addEventListener('click', () => {
   const box = document.getElementById('unusedDiskChecks');
   const disks = state.truenas.unused_disks || [];
   box.innerHTML = disks.length ? disks.map(d => `<label style="display:flex;align-items:center;gap:8px;padding:4px 0;"><input type="checkbox" class="pool-disk-cb" value="${d.name}" checked style="width:auto;" /><span><strong>/dev/${d.name}</strong> · ${d.model || 'Disk'} (${fmtBytes(d.size)})</span></label>`).join('')
-    : '<div style="color:var(--muted);font-size:12px;">No unused disks detected (connect TrueNAS with extra unformatted drives).</div>';
+    : '<div style="color:var(--muted);font-size:12px;">No unused disks detected (all attached data drives are already in a pool).</div>';
   document.getElementById('poolErr').style.display = 'none';
   openModal('modalPool');
 });
-document.getElementById('poolCreateSubmit').addEventListener('click', async () => {
+document.getElementById('poolCreateSubmit').addEventListener('click', (e) => withBusy(e.currentTarget, 'Creating Pool...', async () => {
   const errEl = document.getElementById('poolErr'); errEl.style.display = 'none';
   const disks = Array.from(document.querySelectorAll('.pool-disk-cb:checked')).map(cb => cb.value);
   const res = await fetch('/api/v1/truenas/pools', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: document.getElementById('poolNameInput').value, topology: document.getElementById('poolTopoSelect').value, disks }) });
   const data = await res.json();
   if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  toast('Storage pool created!', 'ok');
   closeModals(); refreshAll();
-});
+}));
 
 document.getElementById('newShareBtn').addEventListener('click', () => {
   document.getElementById('shPath').value = defaultPoolMount() + '/solar/data';
   openModal('modalShare');
 });
-document.getElementById('shSubmitBtn').addEventListener('click', async () => {
+document.getElementById('shSubmitBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Creating...', async () => {
   const errEl = document.getElementById('shErr'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/truenas/shares', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: document.getElementById('shName').value, path: document.getElementById('shPath').value, create_dataset: document.getElementById('shCreateDs').checked, guest_ok: document.getElementById('shGuest').checked, time_machine: document.getElementById('shTM').checked }) });
   const data = await res.json();
   if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  toast('Shared folder created!', 'ok');
   closeModals(); refreshAll();
-});
+}));
 
 document.getElementById('openMediaStackBtn').addEventListener('click', () => openDeploy('media-suite', 'solar-media-suite', 'Full Media Suite'));
-document.getElementById('depSubmitBtn').addEventListener('click', async () => {
+document.getElementById('depSubmitBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Starting...', async () => {
   const errEl = document.getElementById('depErr'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/truenas/apps/deploy', {
     method: 'POST', headers: {'Content-Type':'application/json'},
@@ -970,21 +1093,29 @@ document.getElementById('depSubmitBtn').addEventListener('click', async () => {
     })
   });
   const data = await res.json();
-  if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
-  closeModals(); refreshAll();
-});
+  if (!res.ok) { errEl.textContent = data.error || 'Install failed'; errEl.style.display = 'block'; return; }
+  closeModals();
+  toast(`Installing ${data.app_name || 'app'} — tracking live progress below!`, 'info');
+  refreshAll();
+}));
 
 document.getElementById('openComposeBtn').addEventListener('click', () => { document.getElementById('cmpPool').value = defaultPoolMount(); openModal('modalCompose'); });
-document.getElementById('cmpWrapBtn').addEventListener('click', async () => {
+document.getElementById('cmpWrapBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Validating...', async () => {
   const res = await (await fetch('/api/v1/catalog/wrap-compose', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ stack_id: document.getElementById('cmpId').value || 'custom', yaml: document.getElementById('cmpYaml').value }) })).json();
   const out = document.getElementById('cmpOut'); out.style.display = 'block'; out.textContent = res.normalized_yaml || res.error;
-});
-document.getElementById('cmpDeployBtn').addEventListener('click', async () => {
+}));
+document.getElementById('cmpDeployBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Starting...', async () => {
   const res = await fetch('/api/v1/truenas/apps/deploy', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind: 'custom', app_name: document.getElementById('cmpId').value || 'custom', pool_mount: document.getElementById('cmpPool').value, custom_yaml: document.getElementById('cmpYaml').value }) });
   const data = await res.json();
-  const out = document.getElementById('cmpOut'); out.style.display = 'block'; out.textContent = res.ok ? 'Deployed to TrueNAS SCALE!' : data.error;
+  if (!res.ok) {
+    const out = document.getElementById('cmpOut'); out.style.display = 'block'; out.textContent = data.error;
+    toast(data.error || 'Deploy failed', 'err');
+    return;
+  }
+  closeModals();
+  toast(`Installing ${data.app_name} — watching progress below!`, 'info');
   refreshAll();
-});
+}));
 
 document.getElementById('openModBrowserBtn').addEventListener('click', () => {
   document.getElementById('modPoolMount').value = defaultPoolMount();
@@ -1049,7 +1180,7 @@ document.getElementById('mediaAutoWireBtn').addEventListener('click', async () =
 
 // Snapshot Modal
 document.getElementById('openSnapModalBtn').addEventListener('click', openSnapModal);
-document.getElementById('snapSubmitBtn').addEventListener('click', async () => {
+document.getElementById('snapSubmitBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Snapshotting...', async () => {
   const errEl = document.getElementById('snapErr'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/truenas/snapshots', {
     method: 'POST', headers: {'Content-Type':'application/json'},
@@ -1057,76 +1188,86 @@ document.getElementById('snapSubmitBtn').addEventListener('click', async () => {
   });
   const d = await res.json();
   if (!res.ok) { errEl.textContent = d.error; errEl.style.display = 'block'; return; }
+  toast('ZFS snapshot created!', 'ok');
   closeModals(); refreshAll();
-});
+}));
 
 document.getElementById('openIsoModalBtn').addEventListener('click', () => openModal('modalVM'));
-document.getElementById('vmDetectBtn').addEventListener('click', async () => {
+document.getElementById('vmDetectBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Inspecting...', async () => {
   const res = await (await fetch('/api/v1/vms/detect-iso', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ iso: document.getElementById('vmIsoInput').value }) })).json();
   const out = document.getElementById('vmDetectOut'); out.style.display = 'block'; out.textContent = JSON.stringify(res, null, 2);
-});
-document.getElementById('vmCreateBtn').addEventListener('click', async () => {
+}));
+document.getElementById('vmCreateBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Creating VM...', async () => {
   const errEl = document.getElementById('vmErr'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/truenas/vms', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: document.getElementById('vmNameInput').value, type: 'VM', image: document.getElementById('vmIsoInput').value, cpus: parseInt(document.getElementById('vmCpuInput').value, 10) || 4, memory_gb: parseInt(document.getElementById('vmRamInput').value, 10) || 8 }) });
   const data = await res.json();
   if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  toast('Virtual Machine created!', 'ok');
   closeModals(); refreshAll();
-});
+}));
 
 // AI Search Events
 document.getElementById('openAddAIShareBtn').addEventListener('click', () => openModal('modalAIShare'));
-document.getElementById('aiShareSubmit').addEventListener('click', async () => {
+document.getElementById('aiShareSubmit').addEventListener('click', (e) => withBusy(e.currentTarget, 'Indexing...', async () => {
   const errEl = document.getElementById('aiShareErr'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/ai/shares', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ share_id: document.getElementById('aiShareId').value || 'docs', root_path: document.getElementById('aiSharePath').value }) });
   const data = await res.json();
   if (!res.ok) { errEl.textContent = data.error || 'Failed'; errEl.style.display = 'block'; return; }
+  toast('Folder added & indexing started!', 'ok');
   closeModals(); loadAIStatus();
-});
+}));
 document.getElementById('aiSearchBtn').addEventListener('click', runAISearch);
 document.getElementById('aiQueryInput').addEventListener('keydown', e => { if (e.key === 'Enter') runAISearch(); });
 async function runAISearch() {
   const q = document.getElementById('aiQueryInput').value;
+  document.getElementById('aiResultsWrap').innerHTML = `<div class="card" style="color:var(--muted);"><span class="spinner" style="margin-right:8px;vertical-align:middle;"></span>Searching locally...</div>`;
   const res = await (await fetch('/api/v1/ai/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: q, limit: 20 }) })).json();
   const hits = res.results || [];
   document.getElementById('aiResultsWrap').innerHTML = hits.length
     ? `<div class="card"><table><thead><tr><th>File</th><th>Share</th><th>Modality</th><th>Snippet</th></tr></thead><tbody>${hits.map(h => `<tr><td><strong>${h.rel_path}</strong></td><td>${h.share_id}</td><td><span class="badge info">${h.modality}</span></td><td style="color:var(--muted);font-size:12px;">${(h.snippet||'').slice(0,120)}</td></tr>`).join('')}</tbody></table></div>`
-    : `<div class="card" style="color:var(--muted);">No matches found (index a folder first via <strong>+ Index Folder</strong>).</div>`;
+    : `<div class="card" style="color:var(--muted);">No matches found (drop files into Documents/Photos or add a folder via <strong>+ Index Folder</strong>).</div>`;
 }
-document.getElementById('aiRetryBtn').addEventListener('click', async () => { await fetch('/api/v1/ai/retry-failed', { method: 'POST' }); loadAIStatus(); });
-document.getElementById('aiDupsBtn').addEventListener('click', async () => {
+document.getElementById('aiRetryBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Retrying...', async () => {
+  await apiAction('/api/v1/ai/retry-failed', { method: 'POST' }, 'Re-queued any failed files');
+  loadAIStatus();
+}));
+document.getElementById('aiDupsBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Scanning...', async () => {
   const data = await (await fetch('/api/v1/ai/duplicates')).json();
   const dups = data.duplicates || [];
   document.getElementById('aiResultsWrap').innerHTML = dups.length
     ? `<div class="card"><div class="card-head"><div class="card-title">Duplicate Groups (${dups.length})</div></div>${dups.map(d => `<div style="padding:8px 0;border-bottom:1px solid var(--border);"><strong>Reclaimable: ${fmtBytes(d.reclaimable_bytes)}</strong><div style="color:var(--muted);font-size:12px;">${d.files.map(f => f.rel_path).join(' &middot; ')}</div></div>`).join('')}</div>`
     : `<div class="card" style="color:#4ade80;">No duplicate files detected across indexed shares.</div>`;
-});
+  toast(dups.length ? `Found ${dups.length} duplicate group(s)` : 'No duplicates found!', 'ok');
+}));
 
 // Cloudflare & Routes
 document.getElementById('openCfModalBtn').addEventListener('click', () => openModal('modalCF'));
-document.getElementById('cfSubmitBtn').addEventListener('click', async () => {
+document.getElementById('cfSubmitBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Connecting...', async () => {
   const errEl = document.getElementById('cfErr'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/ingress/cloudflare/connect', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ account_id: document.getElementById('cfAcc').value, zone_id: document.getElementById('cfZone').value, domain: document.getElementById('cfDomain').value, api_token: document.getElementById('cfToken').value }) });
   const data = await res.json();
   if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  toast('Cloudflare Tunnel connected!', 'ok');
   closeModals(); refreshAll();
-});
+}));
 document.getElementById('openAddRouteBtn').addEventListener('click', () => openModal('modalRoute'));
-document.getElementById('rtSubmitBtn').addEventListener('click', async () => {
+document.getElementById('rtSubmitBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Publishing...', async () => {
   const errEl = document.getElementById('rtErr'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/ingress/routes', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ app: document.getElementById('rtApp').value, subdomain: document.getElementById('rtSub').value, target: document.getElementById('rtTarget').value, mode: 'cloudflare-tunnel', auth_mode: document.getElementById('rtAuth').value }) });
   const data = await res.json();
   if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  toast('Published route on your domain!', 'ok');
   closeModals(); refreshAll();
-});
+}));
 
 // Buddy Backup & Real File Download for Solar Seed
 document.getElementById('openPairBuddyBtn').addEventListener('click', () => openModal('modalBuddy'));
-document.getElementById('bdSubmitBtn').addEventListener('click', async () => {
-  await fetch('/api/v1/backup/peers', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ display_name: document.getElementById('bdName').value, endpoint: document.getElementById('bdEnd').value, quota_given_gb: parseInt(document.getElementById('bdGive').value, 10) || 2000, bandwidth_mode: document.getElementById('bdBw').value }) });
-  closeModals(); refreshAll();
-});
+document.getElementById('bdSubmitBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Saving...', async () => {
+  const r = await apiAction('/api/v1/backup/peers', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ display_name: document.getElementById('bdName').value, endpoint: document.getElementById('bdEnd').value, quota_given_gb: parseInt(document.getElementById('bdGive').value, 10) || 2000, bandwidth_mode: document.getElementById('bdBw').value }) }, 'Buddy peer saved!');
+  if (r.ok) { closeModals(); refreshAll(); }
+}));
 document.getElementById('openSeedModalBtn').addEventListener('click', () => openModal('modalSeed'));
-document.getElementById('seedExportBtn').addEventListener('click', async () => {
+document.getElementById('seedExportBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Encrypting...', async () => {
   const pass = document.getElementById('seedPassInput').value;
   const res = await (await fetch('/api/v1/seed/export', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ passphrase: pass }) })).json();
   closeModals();
@@ -1136,28 +1277,39 @@ document.getElementById('seedExportBtn').addEventListener('click', async () => {
     a.href = URL.createObjectURL(new Blob([raw], { type: 'application/octet-stream' }));
     a.download = 'solar-seed.enc';
     a.click();
+    toast('Downloaded encrypted solar-seed.enc!', 'ok');
+  } else {
+    toast(res.error || 'Seed export failed', 'err');
   }
   const box = document.getElementById('seedOutputBox'); box.style.display = 'block';
   box.textContent = res.recovery_kit ? `${res.recovery_kit}\nDownloaded solar-seed.enc (${res.encrypted_bytes} bytes)` : (res.error || 'Failed');
   refreshAll();
-});
+}));
 
 // Diagnostics & Updates
-document.getElementById('runHealthBtn').addEventListener('click', async () => {
+document.getElementById('runHealthBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Checking...', async () => {
   const rep = await (await fetch('/api/v1/diagnostics/run', { method: 'POST' })).json();
   document.getElementById('diagResultsWrap').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">20-Point Diagnostics (${rep.pass_count} pass / ${rep.warn_count} warn / ${rep.fail_count} fail)</div><span class="badge ${rep.overall_status}">${rep.overall_status}</span></div><table><thead><tr><th>Check</th><th>Status</th><th>Details</th></tr></thead><tbody>${(rep.checks||[]).map(c => `<tr><td><strong>${c.name}</strong></td><td><span class="badge ${c.status}">${c.status}</span></td><td style="color:var(--muted)">${c.summary}${c.action ? ' — ' + c.action : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  toast(`Diagnostics complete: ${rep.pass_count} pass · ${rep.warn_count} warn · ${rep.fail_count} fail`, rep.fail_count ? 'err' : 'ok');
   refreshAll();
-});
-document.getElementById('checkUpdatesBtn').addEventListener('click', async () => {
+}));
+document.getElementById('checkUpdatesBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Checking...', async () => {
   const res = await fetch('/api/v1/truenas/updates');
   const d = await res.json();
   const b = document.getElementById('updatesBanner'); b.style.display = 'block';
-  b.innerHTML = `<div class="banner"><div class="banner-text">${res.ok ? `TrueNAS Updates: <strong>${d.status}</strong> ${d.version || ''}` : d.error}</div></div>`;
+  b.innerHTML = `<div class="banner"><div class="banner-text">${res.ok ? `System Updates: <strong>${d.status}</strong> ${d.version || ''}` : d.error}</div></div>`;
+  toast(res.ok ? `Update status: ${d.status}` : (d.error || 'Update check failed'), res.ok ? 'ok' : 'err');
   refreshAll();
-});
+}));
 
-document.getElementById('refreshAllBtn').addEventListener('click', refreshAll);
-document.getElementById('storageRefreshBtn').addEventListener('click', refreshAll);
+document.getElementById('refreshAllBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Refreshing...', async () => {
+  await refreshAll();
+  toast('Refreshed live server status', 'ok');
+}));
+document.getElementById('storageRefreshBtn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Scanning...', async () => {
+  await refreshAll();
+  toast('Drives & storage pools rescanned', 'ok');
+}));
 document.getElementById('globalSearch').addEventListener('input', renderCatalog);
 
 // Authentication & First-Boot Setup Flow

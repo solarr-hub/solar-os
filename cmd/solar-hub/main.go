@@ -136,6 +136,7 @@ func main() {
 
 	var tnMu sync.RWMutex
 	var tnClient *truenas.Client
+	var deployingApps sync.Map
 	modrinth := arcade.NewModrinthClient()
 	wizTracker := wizard.NewTracker()
 
@@ -243,7 +244,7 @@ func main() {
 
 	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.9.5"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.9.6"})
 	})
 
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
@@ -846,23 +847,34 @@ func main() {
 			return
 		}
 
-		tid := taskLog.Start("truenas", "Deploy app "+appName)
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-		defer cancel()
-		if poolName := extractPoolNameFromMount(req.PoolMount); poolName != "" {
-			_ = c.EnsureDockerPool(ctx, poolName, func(j truenas.Job) {
-				taskLog.Update(tid, fmt.Sprintf("Init Docker pool: %.0f%% %s", j.Progress.Percent, j.Progress.Description))
-			})
-		}
-		if err := c.DeployComposeApp(ctx, appName, composeYAML, func(j truenas.Job) {
-			taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
-		}); err != nil {
-			taskLog.Finish(tid, tasks.StatusError, err.Error())
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		deployKey := strings.ToLower(strings.TrimSpace(appName))
+		if _, busy := deployingApps.LoadOrStore(deployKey, true); busy {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": appName + " is already being installed — watch the live progress bar"})
 			return
 		}
-		taskLog.Finish(tid, tasks.StatusOK, "Deployed to TrueNAS SCALE")
-		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "app_name": appName})
+
+		tid := taskLog.Start("truenas", "Installing "+appName)
+		taskLog.Update(tid, "Queued on storage engine...")
+		poolMount := req.PoolMount
+		go func() {
+			defer deployingApps.Delete(deployKey)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+			defer cancel()
+			if poolName := extractPoolNameFromMount(poolMount); poolName != "" {
+				_ = c.EnsureDockerPool(ctx, poolName, func(j truenas.Job) {
+					taskLog.Update(tid, fmt.Sprintf("Init Docker pool: %.0f%% %s", j.Progress.Percent, j.Progress.Description))
+				})
+			}
+			if err := c.DeployComposeApp(ctx, appName, composeYAML, func(j truenas.Job) {
+				taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
+			}); err != nil {
+				taskLog.Finish(tid, tasks.StatusError, err.Error())
+				return
+			}
+			taskLog.Finish(tid, tasks.StatusOK, appName+" is now running!")
+		}()
+
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "async": true, "task_id": tid, "app_name": appName})
 	})
 
 	mux.HandleFunc("POST /api/v1/truenas/apps/{name}/{action}", func(w http.ResponseWriter, r *http.Request) {
@@ -873,17 +885,19 @@ func main() {
 		}
 		name, action := r.PathValue("name"), r.PathValue("action")
 		tid := taskLog.Start("truenas", "App "+action+": "+name)
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
-		defer cancel()
-		if err := c.AppAction(ctx, name, action, func(j truenas.Job) {
-			taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
-		}); err != nil {
-			taskLog.Finish(tid, tasks.StatusError, err.Error())
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-			return
-		}
-		taskLog.Finish(tid, tasks.StatusOK, "Completed")
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		taskLog.Update(tid, "Running "+action+"...")
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if err := c.AppAction(ctx, name, action, func(j truenas.Job) {
+				taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
+			}); err != nil {
+				taskLog.Finish(tid, tasks.StatusError, err.Error())
+				return
+			}
+			taskLog.Finish(tid, tasks.StatusOK, "Completed "+action+" on "+name)
+		}()
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "async": true, "task_id": tid})
 	})
 
 	// Live App Containers & Log Streaming
