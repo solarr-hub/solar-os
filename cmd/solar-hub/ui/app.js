@@ -128,7 +128,8 @@ function renderClusterAndTree() {
 
   document.getElementById('nodesTableBody').innerHTML = nodes.map(n => {
     const mem = n.hardware.memory_total_mb ? `${(n.hardware.memory_total_mb/1024).toFixed(0)} GB` : '--';
-    return `<tr><td><strong>${n.hostname}</strong></td><td>${n.role}</td><td>${n.hardware.cpu_cores}c · ${mem} · ${n.hardware.os}</td><td><span class="badge ${n.status}">${n.status}</span></td></tr>`;
+    const gpuStr = (n.hardware.gpus && n.hardware.gpus.length) ? ` · ${n.hardware.gpus[0].name}` : '';
+    return `<tr><td><strong>${n.hostname}</strong></td><td>${n.role}</td><td>${n.hardware.cpu_cores}c · ${mem} · ${n.hardware.os}${gpuStr}</td><td><span class="badge ${n.status}">${n.status}</span></td></tr>`;
   }).join('');
 
   const tn = state.truenas;
@@ -222,7 +223,7 @@ function renderTrueNASViews() {
   // Installed Apps
   document.getElementById('installedAppsWrap').innerHTML = tn.connected && (tn.apps || []).length
     ? `<div class="card"><div class="card-head"><div class="card-title">Installed on TrueNAS (${tn.apps.length})</div></div><table><thead><tr><th>Application</th><th>Version</th><th>Status</th><th></th></tr></thead><tbody>${
-        tn.apps.map(a => `<tr><td><strong>${a.name}</strong></td><td>${a.human_version || '--'}</td><td><span class="badge ${a.state.toLowerCase()}">${a.state}</span></td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="tnAppAct('${a.name}','${a.state==='RUNNING'?'stop':'start'}')">${a.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnAppAct('${a.name}','upgrade')">Update</button><button class="btn danger sm" onclick="tnAppAct('${a.name}','delete')">Delete</button></td></tr>`).join('')
+        tn.apps.map(a => `<tr><td><strong>${a.name}</strong></td><td>${a.human_version || '--'}</td><td><span class="badge ${a.state.toLowerCase()}">${a.state}</span></td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="openAppLogs('${a.name}')">Logs</button><button class="btn ghost sm" onclick="tnAppAct('${a.name}','${a.state==='RUNNING'?'stop':'start'}')">${a.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnAppAct('${a.name}','upgrade')">Update</button><button class="btn danger sm" onclick="tnAppAct('${a.name}','delete')">Delete</button></td></tr>`).join('')
       }</tbody></table></div>` : '';
 
   // Live VMs
@@ -237,7 +238,7 @@ function renderTrueNASViews() {
   } else {
     const alerts = (tn.alerts || []).filter(a => !a.dismissed);
     const svcs = tn.services || [];
-    const svcsHTML = svcs.length ? `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">TrueNAS Core Services</div></div><div style="display:flex;gap:10px;flex-wrap:wrap;">${svcs.map(s => `<div style="background:#0e131c;border:1px solid var(--border);border-radius:8px;padding:8px 12px;display:flex;align-items:center;gap:8px;"><span class="dot ${s.state==='RUNNING'?'ok':'dim'}"></span><strong>${s.service.toUpperCase()}</strong><span class="badge ${s.state==='RUNNING'?'ok':'stopped'}">${s.state}</span></div>`).join('')}</div></div>` : '';
+    const svcsHTML = svcs.length ? `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">TrueNAS Core Services</div></div><div style="display:flex;gap:10px;flex-wrap:wrap;">${svcs.map(s => `<div style="background:#0e131c;border:1px solid var(--border);border-radius:8px;padding:8px 12px;display:flex;align-items:center;gap:8px;"><span class="dot ${s.state==='RUNNING'?'ok':'dim'}"></span><strong>${s.service.toUpperCase()}</strong><span class="badge ${s.state==='RUNNING'?'ok':'stopped'}">${s.state}</span><button class="btn ghost sm" onclick="tnSvcAct('${s.service}','${s.state==='RUNNING'?'stop':'start'}')">${s.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnSvcAct('${s.service}','restart')">Restart</button></div>`).join('')}</div></div>` : '';
     document.getElementById('healthContent').innerHTML = svcsHTML + `<div class="card"><div class="card-head"><div class="card-title">TrueNAS System Alerts (${alerts.length})</div></div>${
       alerts.length ? alerts.map(a => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;"><div><span class="badge ${a.level==='CRITICAL'?'err':(a.level==='WARNING'?'warn':'info')}" style="margin-right:8px;">${a.level}</span><span>${a.formatted}</span></div><button class="btn ghost sm" onclick="dismissAlert('${a.uuid}')">Dismiss</button></div>`).join('')
       : '<div style="color:#4ade80;font-size:13px;">Zero active TrueNAS alerts.</div>'
@@ -321,7 +322,88 @@ window.forceReindex = async (shareId) => {
 // Actions exposed to onclick
 window.setCategory = c => { state.category = c; renderCatalog(); };
 window.tnAppAct = async (name, action) => { await fetch(`/api/v1/truenas/apps/${encodeURIComponent(name)}/${action}`, { method: 'POST' }); await refreshAll(); };
+window.tnSvcAct = async (name, action) => { await fetch(`/api/v1/truenas/services/${encodeURIComponent(name)}/${action}`, { method: 'POST' }); await refreshAll(); };
 window.tnVmAct = async (id, action) => { await fetch(`/api/v1/truenas/vms/${encodeURIComponent(id)}/${action}`, { method: 'POST' }); await refreshAll(); };
+
+let currentLogsApp = '';
+window.openAppLogs = async (appName) => {
+  currentLogsApp = appName;
+  document.getElementById('logsTitle').textContent = `Logs — ${appName}`;
+  document.getElementById('logsBody').textContent = 'Fetching container logs...';
+  document.getElementById('logsContainerSel').innerHTML = '';
+  openModal('modalLogs');
+  await loadAppLogs('');
+};
+async function loadAppLogs(containerId) {
+  if (!currentLogsApp) return;
+  const url = `/api/v1/truenas/apps/${encodeURIComponent(currentLogsApp)}/logs?tail=250${containerId ? '&container=' + encodeURIComponent(containerId) : ''}`;
+  const res = await fetch(url);
+  const d = await res.json();
+  const sel = document.getElementById('logsContainerSel');
+  if (d.containers && d.containers.length) {
+    sel.innerHTML = d.containers.map(c => `<option value="${c.id}" ${c.id===d.container_id?'selected':''}>${c.service_name || c.id.slice(0,12)} (${c.state})</option>`).join('');
+  }
+  const body = document.getElementById('logsBody');
+  body.textContent = res.ok ? (d.logs || '(no log output yet)') : (d.error || 'Unable to load container logs');
+  body.scrollTop = body.scrollHeight;
+}
+document.getElementById('logsContainerSel').addEventListener('change', e => loadAppLogs(e.target.value));
+document.getElementById('logsRefreshBtn').addEventListener('click', () => loadAppLogs(document.getElementById('logsContainerSel').value));
+
+window.browseFiles = async (dirPath) => {
+  const wrap = document.getElementById('fileBrowserWrap');
+  wrap.style.display = 'block';
+  wrap.innerHTML = `<div class="card"><div style="color:var(--muted);">Loading ${dirPath}...</div></div>`;
+  const res = await fetch(`/api/v1/truenas/files?path=${encodeURIComponent(dirPath)}`);
+  const d = await res.json();
+  if (!res.ok) { wrap.innerHTML = `<div class="card" style="color:var(--err);">${d.error || 'Browse failed'}</div>`; return; }
+  const parent = dirPath.split('/').slice(0, -1).join('/') || '/';
+  const rows = (d.entries || []).map(e => {
+    const click = e.type === 'DIRECTORY' ? `onclick="browseFiles('${e.path.replace(/'/g,"\\'")}')"` : '';
+    const icon = e.type === 'DIRECTORY' ? '📁' : '📄';
+    return `<tr style="${e.type==='DIRECTORY'?'cursor:pointer;':''}" ${click}><td>${icon} <strong>${e.name}</strong></td><td><span class="badge info">${e.type}</span></td><td style="text-align:right;color:var(--muted);">${e.type==='FILE'?fmtBytes(e.size):'--'}</td></tr>`;
+  }).join('') || '<tr><td colspan="3" style="color:var(--muted);">Empty folder.</td></tr>';
+  wrap.innerHTML = `<div class="card"><div class="card-head"><div class="card-title">Browser: <code>${d.path}</code></div><div style="display:flex;gap:6px;">${d.path !== '/' ? `<button class="btn ghost sm" onclick="browseFiles('${parent.replace(/'/g,"\\'")}')">&uarr; Up</button>` : ''}<button class="btn ghost sm" onclick="document.getElementById('fileBrowserWrap').style.display='none'">Hide</button></div></div><table><thead><tr><th>Name</th><th>Type</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+};
+document.getElementById('openFileBrowserBtn').addEventListener('click', () => browseFiles(defaultPoolMount()));
+
+async function loadRipBatches() {
+  const d = await (await fetch('/api/v1/ripcleaner/batches')).json();
+  const list = d.batches || [];
+  document.getElementById('ripBatchesWrap').innerHTML = list.length
+    ? `<div style="font-size:11.5px;color:var(--dim);margin-bottom:4px;text-transform:uppercase;font-weight:700;">Recent Rename Batches (Reversible)</div>` + list.map(b => `<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:#0e131c;border:1px solid var(--border);border-radius:6px;margin-bottom:5px;font-size:12px;"><span><strong>${b.batch_id}</strong> · ${b.moves.length} moved</span><button class="btn ghost sm" onclick="undoRipBatch('${b.batch_id}')">Undo</button></div>`).join('')
+    : '';
+}
+window.undoRipBatch = async (id) => {
+  const res = await fetch('/api/v1/ripcleaner/undo', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ batch_id: id }) });
+  const d = await res.json();
+  document.getElementById('ripPreviewWrap').innerHTML = res.ok ? `<div style="color:#4ade80;font-size:12.5px;">Restored ${d.undone} files cleanly.</div>` : `<div style="color:var(--err);">${d.error}</div>`;
+  loadRipBatches(); refreshAll();
+};
+document.getElementById('openRipCleanerBtn').addEventListener('click', () => {
+  document.getElementById('ripSrcDir').value = defaultPoolMount() + '/solar/data/rips';
+  document.getElementById('ripDstDir').value = defaultPoolMount() + '/solar/data/media';
+  document.getElementById('ripPreviewWrap').innerHTML = '';
+  openModal('modalRipCleaner');
+  loadRipBatches();
+});
+document.getElementById('ripScanBtn').addEventListener('click', async () => {
+  const wrap = document.getElementById('ripPreviewWrap'); wrap.innerHTML = '<div style="color:var(--muted);">Scanning...</div>';
+  const res = await fetch('/api/v1/ripcleaner/scan', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ source_dir: document.getElementById('ripSrcDir').value, target_media_root: document.getElementById('ripDstDir').value }) });
+  const d = await res.json();
+  if (!res.ok) { wrap.innerHTML = `<div style="color:var(--err);">${d.error}</div>`; return; }
+  wrap.innerHTML = (d.items || []).length
+    ? `<table><thead><tr><th>Source</th><th>Clean Jellyfin Path</th><th>Conf</th></tr></thead><tbody>${d.items.map(i => `<tr><td style="font-family:monospace;font-size:11.5px;">${i.relative_source}</td><td style="font-family:monospace;font-size:11.5px;color:#4ade80;">${i.target_rel_path}</td><td><span class="badge ${i.requires_approval?'warn':'ok'}">${Math.round(i.confidence*100)}%</span></td></tr>`).join('')}</tbody></table>`
+    : '<div style="color:var(--muted);font-size:12.5px;">No video files found in that folder.</div>';
+});
+document.getElementById('ripApplyBtn').addEventListener('click', async () => {
+  const res = await fetch('/api/v1/ripcleaner/apply', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ source_dir: document.getElementById('ripSrcDir').value, target_media_root: document.getElementById('ripDstDir').value, include_low_confidence: false }) });
+  const d = await res.json();
+  document.getElementById('ripPreviewWrap').innerHTML = res.ok
+    ? `<div style="color:#4ade80;font-size:12.5px;">Renamed ${(d.moves||[]).length} files (Batch <code>${d.batch_id}</code>). Skipped: ${(d.skipped||[]).length}</div>`
+    : `<div style="color:var(--err);">${d.error}</div>`;
+  loadRipBatches(); refreshAll();
+});
 window.scrubPool = async (id) => { await fetch(`/api/v1/truenas/pools/${id}/scrub`, { method: 'POST' }); await refreshAll(); };
 window.initSolarPool = async (name) => { await fetch(`/api/v1/truenas/pools/${encodeURIComponent(name)}/init-solar`, { method: 'POST' }); await refreshAll(); };
 window.deleteShare = async (id) => { await fetch(`/api/v1/truenas/shares/${id}`, { method: 'DELETE' }); await refreshAll(); };

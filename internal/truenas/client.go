@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os/exec"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +72,19 @@ type SnapshotEntry struct {
 	ID           string `json:"id"`
 	Dataset      string `json:"dataset"`
 	SnapshotName string `json:"snapshot_name"`
+}
+
+type FileEntry struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	Type string `json:"type"` // DIRECTORY | FILE | SYMLINK
+	Size int64  `json:"size"`
+}
+
+type AppContainer struct {
+	ID          string `json:"id"`
+	ServiceName string `json:"service_name"`
+	State       string `json:"state"`
 }
 
 type Pool struct {
@@ -828,4 +844,88 @@ func (c *Client) CheckUpdates(ctx context.Context) (UpdateInfo, error) {
 	var out UpdateInfo
 	err := c.Call(ctx, "update.check_available", nil, &out)
 	return out, err
+}
+
+// ControlService starts, stops, or restarts a TrueNAS SCALE core service (cifs, nfs, ssh, smartd).
+func (c *Client) ControlService(ctx context.Context, serviceName, action string) error {
+	svc := strings.ToLower(strings.TrimSpace(serviceName))
+	switch svc {
+	case "cifs", "nfs", "ssh", "smartd", "ups":
+	default:
+		return fmt.Errorf("service %q is not managed by SolarOS", serviceName)
+	}
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "start":
+		return c.Call(ctx, "service.start", []any{svc, map[string]any{"silent": false}}, nil)
+	case "stop":
+		return c.Call(ctx, "service.stop", []any{svc, map[string]any{"silent": false}}, nil)
+	case "restart":
+		return c.Call(ctx, "service.restart", []any{svc, map[string]any{"silent": false}}, nil)
+	default:
+		return fmt.Errorf("unsupported service action: %s", action)
+	}
+}
+
+// SetServiceAutostart enables or disables boot autostart for a TrueNAS service ID.
+func (c *Client) SetServiceAutostart(ctx context.Context, serviceID int, enable bool) error {
+	return c.Call(ctx, "service.update", []any{serviceID, map[string]any{"enable": enable}}, nil)
+}
+
+// ListDir browses a directory path on TrueNAS SCALE via filesystem.listdir.
+func (c *Client) ListDir(ctx context.Context, path string) ([]FileEntry, error) {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		p = "/mnt"
+	}
+	var entries []FileEntry
+	if err := c.Call(ctx, "filesystem.listdir", []any{p}, &entries); err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Type != entries[j].Type {
+			return entries[i].Type == "DIRECTORY"
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	return entries, nil
+}
+
+// AppContainers queries TrueNAS app.container_ids for the containers backing appName.
+func (c *Client) AppContainers(ctx context.Context, appName string) ([]AppContainer, error) {
+	name := strings.TrimSpace(appName)
+	if name == "" {
+		return nil, errors.New("app name is required")
+	}
+	var raw map[string]struct {
+		ServiceName string `json:"service_name"`
+		State       string `json:"state"`
+	}
+	if err := c.Call(ctx, "app.container_ids", []any{name}, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]AppContainer, 0, len(raw))
+	for id, meta := range raw {
+		out = append(out, AppContainer{ID: id, ServiceName: meta.ServiceName, State: meta.State})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ServiceName < out[j].ServiceName })
+	return out, nil
+}
+
+var reSafeContainerID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{4,127}$`)
+
+// ReadLocalContainerLogs runs `docker logs --tail N --timestamps <id>` safely when running on the TrueNAS host.
+func ReadLocalContainerLogs(ctx context.Context, containerID string, tail int) (string, error) {
+	cid := strings.TrimSpace(containerID)
+	if !reSafeContainerID.MatchString(cid) {
+		return "", errors.New("invalid container ID")
+	}
+	if tail <= 0 || tail > 1000 {
+		tail = 200
+	}
+	cmd := exec.CommandContext(ctx, "docker", "logs", "--tail", fmt.Sprintf("%d", tail), "--timestamps", cid)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("docker logs failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
 }

@@ -182,10 +182,13 @@
           <div class="page-head">
             <h1>Shared Folders</h1>
             <div class="page-actions">
+              <button class="btn ghost sm" id="openRipCleanerBtn">Rip Cleaner</button>
+              <button class="btn ghost sm" id="openFileBrowserBtn">Browse Files</button>
               <button class="btn sm" id="newShareBtn">+ New Folder</button>
             </div>
           </div>
           <div id="foldersContent"></div>
+          <div id="fileBrowserWrap" style="margin-top:12px;display:none;"></div>
         </section>
 
         <!-- APPS -->
@@ -459,6 +462,40 @@
       <div class="field"><label>Snapshot Name (optional)</label><input id="snapName" type="text" placeholder="manual-backup" /></div>
       <div id="snapErr" style="color:var(--err);font-size:12px;display:none;"></div>
       <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="snapSubmitBtn">Take Snapshot</button></div>
+    </div>
+  </div>
+
+  <!-- Live Container Logs Modal -->
+  <div class="modal-backdrop" id="modalLogs">
+    <div class="modal" style="max-width:780px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;">
+        <h2 id="logsTitle" style="margin:0;">Container Logs</h2>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <select id="logsContainerSel" style="background:var(--input);border:1px solid var(--border-strong);color:var(--text);border-radius:6px;padding:4px 8px;font-size:12px;"></select>
+          <button class="btn ghost sm" id="logsRefreshBtn">Refresh</button>
+        </div>
+      </div>
+      <div id="logsBody" class="codebox" style="height:360px;overflow-y:auto;font-size:11.5px;line-height:1.45;color:#cbd5e1;">Loading logs...</div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Close</button></div>
+    </div>
+  </div>
+
+  <!-- Real Folder Rip Cleaner & Undo Modal -->
+  <div class="modal-backdrop" id="modalRipCleaner">
+    <div class="modal" style="max-width:720px;">
+      <h2>DVD / Blu-ray Rip Cleaner</h2>
+      <div class="sub">Scans ripped folders, strips stray release/store tags into clean Jellyfin paths without overwriting existing files, and records reversible undo batches.</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="field"><label>Source Rip Folder</label><input id="ripSrcDir" type="text" placeholder="/mnt/tank/solar/data/rips" /></div>
+        <div class="field"><label>Target Media Root</label><input id="ripDstDir" type="text" placeholder="/mnt/tank/solar/data/media" /></div>
+      </div>
+      <div id="ripPreviewWrap" style="max-height:240px;overflow-y:auto;margin-bottom:10px;"></div>
+      <div id="ripBatchesWrap" style="max-height:120px;overflow-y:auto;"></div>
+      <div class="modal-foot">
+        <button class="btn ghost" data-close>Close</button>
+        <button class="btn ghost" id="ripScanBtn">Scan &amp; Preview</button>
+        <button class="btn" id="ripApplyBtn">Apply Renames</button>
+      </div>
     </div>
   </div>
 

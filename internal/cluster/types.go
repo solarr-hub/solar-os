@@ -25,6 +25,7 @@ const (
 type GPUInfo struct {
 	Name   string `json:"name"`
 	Vendor string `json:"vendor"`
+	VRAMMB uint64 `json:"vram_mb,omitempty"`
 }
 
 type DiskInfo struct {

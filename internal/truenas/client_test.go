@@ -74,8 +74,12 @@ func TestTrueNASWebSocketFullLifecycleAndAsyncJobs(t *testing.T) {
 				result = []SnapshotEntry{{ID: "tank/solar@daily-1", Dataset: "tank/solar", SnapshotName: "daily-1"}}
 			case "zfs.snapshot.create":
 				result = SnapshotEntry{ID: "tank/solar@pre-mod", Dataset: "tank/solar", SnapshotName: "pre-mod"}
-			case "zfs.snapshot.rollback", "zfs.snapshot.delete":
+			case "zfs.snapshot.rollback", "zfs.snapshot.delete", "service.start", "service.stop", "service.restart", "service.update":
 				result = true
+			case "filesystem.listdir":
+				result = []FileEntry{{Path: "/mnt/tank", Name: "tank", Type: "DIRECTORY", Size: 0}}
+			case "app.container_ids":
+				result = map[string]any{"abc123456789": map[string]any{"service_name": "jellyfin", "state": "running"}}
 			case "update.check_available":
 				result = UpdateInfo{Status: "AVAILABLE", Version: "TrueNAS-SCALE-25.10.10"}
 
@@ -203,6 +207,15 @@ func TestTrueNASWebSocketFullLifecycleAndAsyncJobs(t *testing.T) {
 	}
 	if err := c.RollbackSnapshot(ctx, "tank/solar@pre-mod"); err != nil {
 		t.Fatalf("RollbackSnapshot failed: %v", err)
+	}
+	if err := c.ControlService(ctx, "cifs", "start"); err != nil {
+		t.Fatalf("ControlService failed: %v", err)
+	}
+	if entries, err := c.ListDir(ctx, "/mnt"); err != nil || len(entries) != 1 {
+		t.Fatalf("ListDir failed: %+v %v", entries, err)
+	}
+	if ctrs, err := c.AppContainers(ctx, "jellyfin"); err != nil || len(ctrs) != 1 {
+		t.Fatalf("AppContainers failed: %+v %v", ctrs, err)
 	}
 	if err := c.DeployComposeApp(ctx, "immich", "services:\n  immich:\n    image: ghcr.io/immich-app/immich-server:release\n"); err != nil {
 		t.Fatalf("DeployComposeApp failed: %v", err)

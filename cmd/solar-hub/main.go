@@ -241,7 +241,7 @@ func main() {
 
 	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.6.0"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.7.0"})
 	})
 
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
@@ -857,7 +857,90 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
-	// Media Stack WireGuard VPN Config & Kill-Switch Verification
+	// Live App Containers & Log Streaming
+	mux.HandleFunc("GET /api/v1/truenas/apps/{name}/containers", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		ctrs, err := c.AppContainers(r.Context(), r.PathValue("name"))
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"containers": ctrs})
+	})
+
+	mux.HandleFunc("GET /api/v1/truenas/apps/{name}/logs", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		appName := r.PathValue("name")
+		containerID := strings.TrimSpace(r.URL.Query().Get("container"))
+		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+		if tail <= 0 {
+			tail = 200
+		}
+		ctrs, err := c.AppContainers(r.Context(), appName)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		if len(ctrs) == 0 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no containers found for app " + appName})
+			return
+		}
+		if containerID == "" {
+			containerID = ctrs[0].ID
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		logs, logErr := truenas.ReadLocalContainerLogs(ctx, containerID, tail)
+		if logErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": logErr.Error(), "containers": ctrs, "container_id": containerID, "logs": logs})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"containers": ctrs, "container_id": containerID, "logs": logs})
+	})
+
+	// Live TrueNAS Core Service Controls & Folder Browser
+	mux.HandleFunc("POST /api/v1/truenas/services/{name}/{action}", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		svc, action := r.PathValue("name"), r.PathValue("action")
+		tid := taskLog.Start("truenas", "Service "+action+": "+svc)
+		if err := c.ControlService(r.Context(), svc, action); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, "Completed")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("GET /api/v1/truenas/files", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		dir := r.URL.Query().Get("path")
+		if strings.TrimSpace(dir) == "" {
+			dir = "/mnt"
+		}
+		entries, err := c.ListDir(r.Context(), dir)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"path": dir, "entries": entries})
+	})
 	mux.HandleFunc("GET /api/v1/media/vpn", func(w http.ResponseWriter, r *http.Request) {
 		var saved apps.WireGuardConfig
 		ok, _ := sqlDB.GetSetting("media_vpn_config", &saved)
@@ -1100,6 +1183,93 @@ func main() {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		writeJSON(w, http.StatusOK, ripcleaner.CleanFilename(req.Filename, ""))
+	})
+	mux.HandleFunc("POST /api/v1/ripcleaner/scan", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SourceDir       string `json:"source_dir"`
+			TargetMediaRoot string `json:"target_media_root"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		items, err := ripcleaner.ScanDirectory(req.SourceDir, req.TargetMediaRoot)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if items == nil {
+			items = []ripcleaner.BatchPlanItem{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items)})
+	})
+	mux.HandleFunc("POST /api/v1/ripcleaner/apply", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SourceDir            string `json:"source_dir"`
+			TargetMediaRoot      string `json:"target_media_root"`
+			IncludeLowConfidence bool   `json:"include_low_confidence"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		items, err := ripcleaner.ScanDirectory(req.SourceDir, req.TargetMediaRoot)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		tid := taskLog.Start(hostname, "Rip Cleaner batch rename ("+req.SourceDir+")")
+		receipt, err := ripcleaner.ApplyPlan(items, req.IncludeLowConfidence)
+		if err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "receipt": receipt})
+			return
+		}
+		if len(receipt.Moves) > 0 {
+			var history []ripcleaner.BatchReceipt
+			_, _ = sqlDB.GetSetting("ripcleaner_batches", &history)
+			history = append([]ripcleaner.BatchReceipt{receipt}, history...)
+			if len(history) > 20 {
+				history = history[:20]
+			}
+			_ = sqlDB.SetSetting("ripcleaner_batches", history)
+		}
+		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("Renamed %d files (batch %s)", len(receipt.Moves), receipt.BatchID))
+		writeJSON(w, http.StatusOK, receipt)
+	})
+	mux.HandleFunc("GET /api/v1/ripcleaner/batches", func(w http.ResponseWriter, r *http.Request) {
+		var history []ripcleaner.BatchReceipt
+		_, _ = sqlDB.GetSetting("ripcleaner_batches", &history)
+		if history == nil {
+			history = []ripcleaner.BatchReceipt{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"batches": history})
+	})
+	mux.HandleFunc("POST /api/v1/ripcleaner/undo", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			BatchID string `json:"batch_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var history []ripcleaner.BatchReceipt
+		_, _ = sqlDB.GetSetting("ripcleaner_batches", &history)
+		var found *ripcleaner.BatchReceipt
+		rem := make([]ripcleaner.BatchReceipt, 0, len(history))
+		for i := range history {
+			if history[i].BatchID == req.BatchID {
+				cp := history[i]
+				found = &cp
+			} else {
+				rem = append(rem, history[i])
+			}
+		}
+		if found == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "batch_id not found"})
+			return
+		}
+		tid := taskLog.Start(hostname, "Undo Rip Cleaner batch "+req.BatchID)
+		n, err := ripcleaner.UndoBatch(*found)
+		if err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		_ = sqlDB.SetSetting("ripcleaner_batches", rem)
+		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("Restored %d files", n))
+		writeJSON(w, http.StatusOK, map[string]any{"undone": n, "batch_id": req.BatchID})
 	})
 	mux.HandleFunc("GET /api/v1/arcade/mods/search", func(w http.ResponseWriter, r *http.Request) {
 		hits, err := modrinth.SearchMods(r.Context(), r.URL.Query().Get("q"), r.URL.Query().Get("loader"), r.URL.Query().Get("version"), 8)
