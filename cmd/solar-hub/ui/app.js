@@ -7,8 +7,11 @@ const state = {
   truenas: { connected: false, disks: [], unused_disks: [], pools: [], shares: [], apps: [], instances: [], alerts: [], services: [], snapshots: [] },
   catalog: { apps: [], games: [], vms: [] },
   ingress: { cloudflare_connected: false, cloudflare: {}, routes: [] },
+  vpnSaved: { configured: false, config: {} },
+  vpnLive: { reachable: false },
   peers: [],
-  tasks: []
+  tasks: [],
+  autoOpen: false
 };
 let metricsTimer = null;
 
@@ -39,18 +42,39 @@ function defaultPoolMount() {
   return p ? `/mnt/${p.name}` : '/mnt/tank';
 }
 
+const VIEW_LABELS = {
+  summary: 'Home',
+  apps: 'Apps',
+  arcade: 'Arcade',
+  ai: 'AI Search',
+  folders: 'Shared Folders',
+  storage: 'Storage',
+  vms: 'Virtual Machines',
+  network: 'Remote Access',
+  backups: 'Backups',
+  health: 'System & Cluster'
+};
+
 function switchView(viewName, crumbTitle) {
   state.view = viewName;
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === viewName));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + viewName));
-  const label = crumbTitle || viewName.charAt(0).toUpperCase() + viewName.slice(1);
-  document.getElementById('breadcrumb').innerHTML = `Datacenter / <strong>${label}</strong>`;
+  const label = crumbTitle || VIEW_LABELS[viewName] || (viewName.charAt(0).toUpperCase() + viewName.slice(1));
+  document.getElementById('breadcrumb').innerHTML = `<strong>${label}</strong>`;
   if (viewName === 'ai') loadAIStatus();
 }
 
 function openModal(id) { document.getElementById(id).classList.add('open'); }
-function closeModals() { document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open')); }
+function closeModals() {
+  document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
+  const dr = document.getElementById('activityDrawer');
+  if (dr) dr.classList.remove('open');
+}
 
+document.getElementById('brandHomeBtn').addEventListener('click', () => switchView('summary'));
+document.getElementById('openActivityBtn').addEventListener('click', () => document.getElementById('activityDrawer').classList.add('open'));
+document.getElementById('closeActivityBtn').addEventListener('click', () => document.getElementById('activityDrawer').classList.remove('open'));
+document.getElementById('activityDrawer').addEventListener('click', e => { if (e.target.id === 'activityDrawer') e.target.classList.remove('open'); });
 document.querySelectorAll('.nav-item').forEach(b => b.addEventListener('click', () => switchView(b.dataset.view)));
 document.querySelectorAll('[data-jump]').forEach(b => b.addEventListener('click', () => switchView(b.dataset.jump)));
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeModals));
@@ -58,12 +82,6 @@ document.querySelectorAll('.modal-backdrop').forEach(m => m.addEventListener('cl
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeModals();
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); document.getElementById('globalSearch').focus(); }
-});
-
-document.getElementById('taskbarToggle').addEventListener('click', () => {
-  const tb = document.getElementById('taskbar');
-  tb.classList.toggle('open');
-  document.getElementById('taskChevron').innerHTML = tb.classList.contains('open') ? '&#9660; Collapse' : '&#9650; Expand';
 });
 
 function renderAreaChart(svgId, seriesList, maxY, ySuffix) {
@@ -294,11 +312,247 @@ function renderIngressAndBackups() {
 
 function renderTasks() {
   const list = state.tasks || [];
-  document.getElementById('taskSummary').textContent = list.length ? `${list[0].action} (${list[0].status.toUpperCase()})` : 'Idle';
+  const cnt = document.getElementById('activityCount');
+  if (cnt) cnt.textContent = list.length;
+  document.getElementById('taskSummary').textContent = list.length ? `${list[0].action} (${list[0].status.toUpperCase()})` : 'All quiet';
   document.getElementById('tasksTableBody').innerHTML = list.map(t =>
-    `<tr><td style="color:var(--dim)">${new Date(t.started_at).toLocaleTimeString()}</td><td>${t.node}</td><td>${t.action}</td><td><span class="badge ${t.status}">${t.status}</span></td><td style="color:var(--muted)">${t.output || '--'}</td></tr>`
-  ).join('');
+    `<tr><td style="color:var(--dim);white-space:nowrap;">${new Date(t.started_at).toLocaleTimeString()}</td><td><div style="font-weight:600;">${t.action}</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${t.output || t.node}</div></td><td style="text-align:right;"><span class="badge ${t.status}">${t.status}</span></td></tr>`
+  ).join('') || '<tr><td colspan="3" style="color:var(--muted);">No recent activity yet.</td></tr>';
 }
+
+function getGreeting() {
+  const h = new Date().getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 18) return 'Good afternoon';
+  return 'Good evening';
+}
+
+function renderHome() {
+  const host = location.hostname || '127.0.0.1';
+  const tn = state.truenas || {};
+  const installed = new Set((tn.apps || []).map(a => (a.name || '').toLowerCase()));
+  const pools = tn.pools || [];
+  const srvName = (state.auth && state.auth.server_name && state.auth.server_name !== 'truenas')
+    ? state.auth.server_name
+    : 'Your Home Server';
+
+  // Hero Greeting & Eyebrow
+  document.getElementById('summaryTitle').textContent = `${getGreeting()} — ${srvName}`;
+  const alerts = (tn.alerts || []).filter(a => !a.dismissed && a.level === 'CRITICAL');
+  const eyebrow = document.getElementById('heroEyebrow');
+  if (alerts.length > 0) {
+    eyebrow.style.color = '#fca5a5';
+    eyebrow.style.background = 'rgba(239,68,68,0.14)';
+    eyebrow.style.borderColor = 'rgba(239,68,68,0.32)';
+    eyebrow.innerHTML = `<span class="dot err"></span> ${alerts.length} System Alert(s) Need Attention`;
+  } else {
+    eyebrow.style.color = '#4ade80';
+    eyebrow.style.background = 'rgba(34,197,94,0.12)';
+    eyebrow.style.borderColor = 'rgba(34,197,94,0.25)';
+    eyebrow.innerHTML = `<span class="dot ok"></span> All Systems Healthy`;
+  }
+
+  const runningAppsCount = (tn.apps || []).length;
+  const freeBytes = pools.reduce((a, p) => a + (p.free || 0), 0);
+  const parts = [];
+  if (runningAppsCount > 0) parts.push(`${runningAppsCount} app stack${runningAppsCount===1?'':'s'} active`);
+  if (pools.length > 0) parts.push(`${fmtBytes(freeBytes)} free on '${pools[0].name}'`);
+  if (state.vpnLive && state.vpnLive.reachable) parts.push(`VPN active (${state.vpnLive.city || state.vpnLive.country || 'Protected'})`);
+  if (state.ingress && state.ingress.cloudflare_connected) parts.push(`${state.ingress.cloudflare.domain} online`);
+  document.getElementById('heroSubtitle').textContent = parts.length
+    ? parts.join(' · ')
+    : 'Run the Setup Wizard to configure your drives, apps, VPN, and remote domain in minutes.';
+
+  // Hero Pill 1: VPN Shield
+  const vVal = document.getElementById('heroVpnVal');
+  const vSub = document.getElementById('heroVpnSub');
+  if (state.vpnLive && state.vpnLive.reachable) {
+    vVal.textContent = `Protected · ${state.vpnLive.city || state.vpnLive.country || 'Active'}`;
+    vSub.textContent = `${state.vpnLive.public_ip} · Kill-switch locked`;
+  } else if (state.vpnSaved && state.vpnSaved.configured) {
+    vVal.textContent = `${state.vpnSaved.config.provider_name || 'VPN'} Armed`;
+    vSub.textContent = state.vpnSaved.config.endpoint || 'Ready for Media Suite';
+  } else {
+    vVal.textContent = 'Not Set Up';
+    vSub.textContent = 'Click to add Mullvad, Proton, or PIA';
+  }
+
+  // Hero Pill 2: Remote Access
+  const rVal = document.getElementById('heroRemVal');
+  const rSub = document.getElementById('heroRemSub');
+  if (state.ingress && state.ingress.cloudflare_connected) {
+    const routes = (state.ingress.routes || []).length;
+    rVal.textContent = state.ingress.cloudflare.domain || 'Cloudflare Connected';
+    rSub.textContent = routes > 0 ? `${routes} published app URL${routes===1?'':'s'} · 0 open ports` : 'Tunnel online · Click to publish apps';
+  } else {
+    rVal.textContent = 'Home Wi-Fi Only';
+    rSub.textContent = 'Connect a domain with zero port-forwarding';
+  }
+
+  // Hero Pill 3: Storage
+  const sVal = document.getElementById('heroStoreVal');
+  const sSub = document.getElementById('heroStoreSub');
+  if (pools.length > 0) {
+    const p0 = pools[0];
+    sVal.textContent = `${p0.name} · ${p0.healthy ? 'Healthy' : p0.status}`;
+    sSub.textContent = `${fmtBytes(p0.allocated)} used · ${fmtBytes(p0.free)} free`;
+  } else if ((tn.unused_disks || []).length > 0) {
+    sVal.textContent = `${tn.unused_disks.length} New Drive(s) Ready`;
+    sSub.textContent = 'Click Setup Wizard to create pool';
+  } else {
+    sVal.textContent = 'No Storage Pool Yet';
+    sSub.textContent = 'Add data drives to unlock storage';
+  }
+
+  // Big Everyday App Launcher Cards (dynamically built from real installed TrueNAS apps!)
+  const everyday = [];
+  const automation = [];
+  const mkUrl = (port) => `http://${host}:${port}`;
+
+  if (installed.has('solar-media')) {
+    everyday.push({
+      name: 'Solar Media', desc: 'Watch your movies, TV shows & music in a clean player.',
+      url: mkUrl(8097), grad: 'linear-gradient(135deg,#f59e0b,#ea580c)', glow: 'rgba(245,158,11,0.48)',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 3 20 12 6 21 6 3" fill="currentColor"/></svg>'
+    });
+  }
+  if (installed.has('immich')) {
+    everyday.push({
+      name: 'Photos', desc: 'Private phone backup with local AI face & keyword search (Immich).',
+      url: mkUrl(2283), grad: 'linear-gradient(135deg,#ec4899,#8b5cf6)', glow: 'rgba(236,72,153,0.45)',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>'
+    });
+  }
+  if (installed.has('solar-media-suite')) {
+    everyday.push(
+      {
+        name: 'Requests', desc: 'Search & request new movies or TV episodes with one tap (Seerr).',
+        url: mkUrl(5055), grad: 'linear-gradient(135deg,#8b5cf6,#6366f1)', glow: 'rgba(139,92,246,0.45)',
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>'
+      },
+      {
+        name: 'Jellyfin', desc: 'Manage your media libraries, users, and TV app connections.',
+        url: mkUrl(8096), grad: 'linear-gradient(135deg,#3b82f6,#7c3aed)', glow: 'rgba(99,102,241,0.48)',
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>'
+      },
+      {
+        name: 'YouTube Archive', desc: 'Auto-download favorite YouTube channels & podcasts (Pinchflat).',
+        url: mkUrl(8945), grad: 'linear-gradient(135deg,#ef4444,#f97316)', glow: 'rgba(239,68,68,0.45)',
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="4"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor"/></svg>'
+      },
+      {
+        name: 'Downloads', desc: 'VPN-protected download dashboard powered by Qui & Mullvad.',
+        url: mkUrl(7476), grad: 'linear-gradient(135deg,#10b981,#059669)', glow: 'rgba(16,185,129,0.45)',
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
+      }
+    );
+    automation.push(
+      { name: 'Prowlarr', sub: 'Indexers · :9696', url: mkUrl(9696) },
+      { name: 'Radarr', sub: 'Movies · :7878', url: mkUrl(7878) },
+      { name: 'Sonarr', sub: 'TV Shows · :8989', url: mkUrl(8989) },
+      { name: 'Lidarr', sub: 'Music · :8686', url: mkUrl(8686) },
+      { name: 'Bazarr', sub: 'Subtitles · :6767', url: mkUrl(6767) },
+      { name: 'Profilarr', sub: 'Quality Profiles · :6868', url: mkUrl(6868) },
+      { name: 'qBittorrent', sub: 'VPN Client · :8080', url: mkUrl(8080) }
+    );
+  }
+  // Include any extra installed catalog apps cleanly
+  for (const a of (state.catalog.apps || [])) {
+    if (installed.has(a.id.toLowerCase()) && a.port && !['immich','solar-media'].includes(a.id)) {
+      everyday.push({
+        name: a.name, desc: a.description, url: mkUrl(a.port),
+        grad: 'linear-gradient(135deg,#0ea5e9,#2563eb)', glow: 'rgba(14,165,233,0.45)',
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>'
+      });
+    }
+  }
+
+  const grid = document.getElementById('homeLauncherGrid');
+  grid.innerHTML = everyday.map(app => `
+    <a class="launch-card" href="${app.url}" target="_blank" rel="noopener" style="--glow:${app.glow}">
+      <div class="launch-top">
+        <div class="launch-ico" style="background:${app.grad}">${app.icon}</div>
+        <span class="launch-open">Open &nearr;</span>
+      </div>
+      <div>
+        <div class="launch-name"><span class="dot ok"></span>${app.name}</div>
+        <div class="launch-desc" style="margin-top:4px;">${app.desc}</div>
+      </div>
+    </a>
+  `).join('') + `
+    <button type="button" class="launch-card add-tile" onclick="switchView('apps')">
+      <div style="width:42px;height:42px;border-radius:12px;background:rgba(245,158,11,0.14);color:#fbbf24;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;">+</div>
+      <div style="font-weight:700;font-size:14.5px;margin-top:4px;">Add More Apps</div>
+      <div style="font-size:12px;color:var(--muted);">Browse 20+ self-hosted apps &amp; games</div>
+    </button>
+  `;
+
+  const autoWrap = document.getElementById('homeAutoWrap');
+  if (automation.length > 0) {
+    autoWrap.style.display = 'block';
+    document.getElementById('homeAutoCount').textContent = automation.length;
+    document.getElementById('homeAutoGrid').innerHTML = automation.map(t => `
+      <a class="mini-launch" href="${t.url}" target="_blank" rel="noopener">
+        <div><div class="mini-launch-title">${t.name}</div><div class="mini-launch-sub">${t.sub}</div></div>
+        <span style="color:var(--muted);font-size:12px;">&nearr;</span>
+      </a>
+    `).join('');
+  } else {
+    autoWrap.style.display = 'none';
+  }
+
+  // Contextual Quick Actions Strip
+  const actions = [];
+  if (state.ingress && state.ingress.cloudflare_connected && (state.ingress.routes || []).length === 0) {
+    const dom = state.ingress.cloudflare.domain;
+    actions.push({
+      title: `Publish apps on ${dom}`,
+      desc: `Your tunnel is already live — give Solar Media & Photos clean URLs like watch.${dom} in 1 click.`,
+      btn: 'Publish App URL',
+      onClick: `prefillQuickRoute('solar-media','watch','http://${host}:8097')`
+    });
+  }
+  if ((state.nodes || []).length <= 1) {
+    actions.push({
+      title: 'Connect your Gaming / AI PC',
+      desc: 'Pair your desktop GPU to speed up Local AI Search and stream games across your home.',
+      btn: '+ Pair PC',
+      onClick: `document.getElementById('openJoinBtn').click()`
+    });
+  }
+  actions.push(
+    {
+      title: 'Host a Game Server',
+      desc: 'Launch Minecraft, Palworld, Valheim, or Rust in 1 click with built-in Modrinth mods & backups.',
+      btn: 'Open Arcade',
+      onClick: `switchView('arcade')`
+    },
+    {
+      title: 'Search Files with Local AI',
+      desc: 'Find anything in your Documents and Photos folders privately — zero cloud subscriptions.',
+      btn: 'Open AI Search',
+      onClick: `switchView('ai')`
+    }
+  );
+  document.getElementById('homeQuickWins').innerHTML = actions.slice(0, 4).map(a => `
+    <div class="action-card">
+      <div>
+        <div class="action-title">${a.title}</div>
+        <div class="action-desc">${a.desc}</div>
+      </div>
+      <div><button class="btn ghost sm" onclick="${a.onClick}">${a.btn}</button></div>
+    </div>
+  `).join('');
+}
+
+window.prefillQuickRoute = (app, sub, target) => {
+  document.getElementById('rtApp').value = app;
+  document.getElementById('rtSub').value = sub;
+  document.getElementById('rtTarget').value = target;
+  document.getElementById('rtAuth').value = 'none';
+  document.getElementById('rtErr').style.display = 'none';
+  openModal('modalRoute');
+};
 
 // Live AI Indexer Functions
 async function loadAIStatus() {
@@ -497,24 +751,47 @@ async function refreshAll() {
     fetch('/api/v1/catalog'),
     fetch('/api/v1/ingress/status'),
     fetch('/api/v1/backup/peers'),
-    fetch('/api/v1/tasks')
+    fetch('/api/v1/tasks'),
+    fetch('/api/v1/media/vpn'),
+    fetch('/api/v1/media/vpn/check')
   ]);
-  if (responses.some(r => r.status === 401)) { checkAuth(); return; }
-  const [nodesRes, tnRes, catRes, ingRes, peersRes, tasksRes] = await Promise.all(responses.map(r => r.json()));
+  if (responses.slice(0, 6).some(r => r.status === 401)) { checkAuth(); return; }
+  const [nodesRes, tnRes, catRes, ingRes, peersRes, tasksRes, vpnSavedRes, vpnLiveRes] = await Promise.all(
+    responses.map(r => r.json().catch(() => ({})))
+  );
   state.nodes = nodesRes.nodes || [];
   state.truenas = tnRes || state.truenas;
   state.catalog = catRes || state.catalog;
   state.ingress = ingRes || state.ingress;
   state.peers = peersRes.peers || [];
   state.tasks = tasksRes.tasks || [];
+  state.vpnSaved = vpnSavedRes || state.vpnSaved;
+  state.vpnLive = vpnLiveRes || state.vpnLive;
   renderClusterAndTree();
   renderTrueNASViews();
   renderCatalog();
   renderIngressAndBackups();
   renderTasks();
+  renderHome();
 }
 
 // Event Wiring
+document.getElementById('heroVpnPill').addEventListener('click', () => document.getElementById('openMediaVpnBtn').click());
+document.getElementById('heroRemotePill').addEventListener('click', () => switchView('network'));
+document.getElementById('heroStoragePill').addEventListener('click', () => switchView('storage'));
+document.getElementById('homeAutoToggle').addEventListener('click', () => {
+  state.autoOpen = !state.autoOpen;
+  document.getElementById('homeAutoGrid').classList.toggle('open', state.autoOpen);
+  document.getElementById('homeAutoChevron').innerHTML = state.autoOpen ? 'Hide &#9652;' : 'Show &#9662;';
+});
+document.getElementById('globalSearch').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.value.trim()) {
+    const q = e.target.value.trim();
+    switchView('ai');
+    document.getElementById('aiQueryInput').value = q;
+    document.getElementById('aiSearchBtn').click();
+  }
+});
 document.getElementById('truenasPill').addEventListener('click', () => {
   if (state.truenas.connected) switchView('storage');
   else openModal('modalTrueNAS');
@@ -812,7 +1089,6 @@ async function checkAuth() {
     state.auth = d;
     renderAuthOverlay();
     if (d.authenticated) {
-      if (d.server_name) document.getElementById('summaryTitle').textContent = d.server_name + ' — Summary';
       pollMetrics();
       refreshAll();
       if (!metricsTimer) metricsTimer = setInterval(pollMetrics, 2000);

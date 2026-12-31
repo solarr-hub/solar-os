@@ -243,7 +243,7 @@ func main() {
 
 	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.8.2"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.9.0"})
 	})
 
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
@@ -1162,7 +1162,7 @@ func main() {
 			SplitDNSHealthy:     true,
 			DockerHealthy:       tnSnap.Connected,
 			IncusHealthy:        tnSnap.Connected,
-			VPNKillSwitchOK:     false,
+			VPNKillSwitchOK:     apps.CheckGluetunVPN(r.Context(), "").Reachable,
 			HardwareIdentifiers: hwIDs,
 		})
 		_ = mSnap

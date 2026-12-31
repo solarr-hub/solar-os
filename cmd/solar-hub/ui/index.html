@@ -10,63 +10,68 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand">
+        <div class="brand" id="brandHomeBtn">
           <svg viewBox="0 0 24 24" fill="none">
-            <polygon points="12,2 21,7 21,17 12,22 3,17 3,7" stroke="#f59e0b" stroke-width="2" fill="rgba(245,158,11,0.14)"/>
-            <circle cx="12" cy="12" r="3.5" fill="#f59e0b"/>
+            <polygon points="12,2 21,7 21,17 12,22 3,17 3,7" stroke="#f59e0b" stroke-width="2" fill="rgba(245,158,11,0.18)"/>
+            <circle cx="12" cy="12" r="3.6" fill="#f59e0b"/>
           </svg>
           <span>SolarOS</span>
         </div>
-        <div class="crumb" id="breadcrumb">Datacenter / <strong>Summary</strong></div>
+        <div class="crumb" id="breadcrumb"><strong>Home</strong></div>
       </div>
 
       <div class="search-wrap">
         <svg class="s-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="globalSearch" type="text" placeholder="Filter apps, games, VMs, or jump to AI Search..." />
+        <input id="globalSearch" type="text" placeholder="Search apps, games, or press Enter for AI File Search..." />
         <kbd>Ctrl K</kbd>
       </div>
 
       <div class="topbar-right">
-        <button class="conn-pill" id="truenasPill">
+        <button class="conn-pill" id="truenasPill" title="Server Storage Status">
           <span class="dot dim" id="tnDot"></span>
-          <span id="tnPillLabel">Connect TrueNAS</span>
+          <span id="tnPillLabel">Online</span>
+        </button>
+        <button class="btn ghost sm" id="openActivityBtn" title="Recent Activity">
+          Activity <span class="nav-count" id="activityCount" style="margin-left:2px;">0</span>
         </button>
         <button class="btn ghost sm" id="openWizardBtn">Setup Wizard</button>
-        <button class="btn ghost sm" id="openJoinBtn">+ Add Node</button>
+        <button class="btn ghost sm" id="openJoinBtn">+ Add PC</button>
         <button class="btn ghost sm" id="logoutBtn" style="display:none;">Sign Out</button>
       </div>
     </header>
 
     <div class="workspace">
       <aside class="sidebar">
-        <div class="side-section">System</div>
+        <div class="side-section">Everyday</div>
         <button class="nav-item active" data-view="summary">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-          Summary
-        </button>
-        <button class="nav-item" data-view="storage">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
-          Storage <span class="nav-count" id="navPoolsCount">0</span>
-        </button>
-        <button class="nav-item" data-view="folders">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          Folders <span class="nav-count" id="navSharesCount">0</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          Home
         </button>
         <button class="nav-item" data-view="apps">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
           Apps <span class="nav-count" id="navAppsCount">0</span>
         </button>
         <button class="nav-item" data-view="arcade">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h4"/><path d="M8 10v4"/><circle cx="15" cy="11" r="1"/><circle cx="17" cy="13" r="1"/></svg>
           Arcade
         </button>
-        <button class="nav-item" data-view="vms">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
-          Virtual Machines <span class="nav-count" id="navVMsCount">0</span>
-        </button>
         <button class="nav-item" data-view="ai">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>
           AI Search
+        </button>
+        <button class="nav-item" data-view="folders">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          Shared Folders <span class="nav-count" id="navSharesCount">0</span>
+        </button>
+
+        <div class="side-section">Manage</div>
+        <button class="nav-item" data-view="storage">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+          Storage <span class="nav-count" id="navPoolsCount">0</span>
+        </button>
+        <button class="nav-item" data-view="vms">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+          Virtual Machines <span class="nav-count" id="navVMsCount">0</span>
         </button>
         <button class="nav-item" data-view="network">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -78,29 +83,93 @@
         </button>
         <button class="nav-item" data-view="health">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-          Health
+          System &amp; Cluster
         </button>
-
-        <div class="side-section" style="margin-top:6px;">Cluster Tree</div>
-        <div class="tree" id="clusterTree"></div>
       </aside>
 
       <main class="content">
-        <!-- SUMMARY -->
+        <div class="content-inner">
+        <!-- HOME (Flagship Everyday Launcher + Live Status + Hardware Pulse) -->
         <section id="view-summary" class="view active">
-          <div class="page-head">
-            <h1 id="summaryTitle">Datacenter Summary</h1>
-            <div class="page-actions">
-              <button class="btn ghost sm" id="refreshAllBtn">Refresh</button>
-              <button class="btn sm" id="summaryConnectBtn" style="display:none;">Connect Storage Engine</button>
+          <div id="tnBanner" class="banner" style="display:none;">
+            <div class="banner-text">Storage engine is currently disconnected.</div>
+            <button class="btn sm" id="bannerConnectBtn">Reconnect Storage</button>
+          </div>
+
+          <div class="hero-banner">
+            <div class="hero-top">
+              <div>
+                <div class="hero-eyebrow" id="heroEyebrow"><span class="dot ok"></span> All Systems Ready</div>
+                <h1 class="hero-title" id="summaryTitle">Welcome Home</h1>
+                <div class="hero-sub" id="heroSubtitle">Loading your server status...</div>
+              </div>
+              <div class="page-actions">
+                <button class="btn ghost sm" id="refreshAllBtn">Refresh</button>
+                <button class="btn sm" id="summaryConnectBtn" style="display:none;">Connect Storage Engine</button>
+              </div>
+            </div>
+
+            <div class="hero-pills">
+              <button type="button" class="hero-pill" id="heroVpnPill">
+                <div class="hero-pill-ico" style="background:rgba(34,197,94,0.16);color:#4ade80;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                </div>
+                <div style="min-width:0;">
+                  <div class="hero-pill-label">VPN Shield</div>
+                  <div class="hero-pill-val" id="heroVpnVal">Checking...</div>
+                  <div class="hero-pill-sub" id="heroVpnSub">Gluetun kill-switch</div>
+                </div>
+              </button>
+
+              <button type="button" class="hero-pill" id="heroRemotePill">
+                <div class="hero-pill-ico" style="background:rgba(59,130,246,0.16);color:#60a5fa;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                </div>
+                <div style="min-width:0;">
+                  <div class="hero-pill-label">Remote Access</div>
+                  <div class="hero-pill-val" id="heroRemVal">Home Network Only</div>
+                  <div class="hero-pill-sub" id="heroRemSub">Click to connect a domain</div>
+                </div>
+              </button>
+
+              <button type="button" class="hero-pill" id="heroStoragePill">
+                <div class="hero-pill-ico" style="background:rgba(245,158,11,0.16);color:#fbbf24;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+                </div>
+                <div style="min-width:0;flex:1;">
+                  <div class="hero-pill-label">Storage</div>
+                  <div class="hero-pill-val" id="heroStoreVal">Checking drives...</div>
+                  <div class="hero-pill-sub" id="heroStoreSub">--</div>
+                </div>
+              </button>
             </div>
           </div>
 
-          <div id="tnBanner" class="banner">
-            <div class="banner-text">Connect a <strong>TrueNAS SCALE</strong> node to manage live ZFS pools, drives, SMB shares, Docker apps, and Incus VMs.</div>
-            <button class="btn sm" id="bannerConnectBtn">Connect TrueNAS</button>
+          <!-- Big Everyday App Launcher -->
+          <div class="section-head">
+            <h2>Your Apps <span class="section-sub" id="homeAppsSubtitle" style="font-weight:500;">Click any app to open it right away</span></h2>
+            <button class="btn ghost sm" data-jump="apps">App Store &rarr;</button>
+          </div>
+          <div class="launcher-grid" id="homeLauncherGrid"></div>
+          <div id="homeAutoWrap" style="display:none;">
+            <button type="button" class="auto-toggle" id="homeAutoToggle">
+              <span>Media Automation Tools (*arr &amp; qBittorrent) <span class="nav-count" id="homeAutoCount" style="margin-left:6px;">0</span></span>
+              <span id="homeAutoChevron">Show &#9662;</span>
+            </button>
+            <div class="auto-grid" id="homeAutoGrid"></div>
           </div>
 
+          <!-- Smart Next Steps / Quick Wins -->
+          <div class="section-head">
+            <h2>Quick Actions</h2>
+          </div>
+          <div class="action-strip" id="homeQuickWins"></div>
+
+          <!-- Sleek Compact Live Hardware Pulse -->
+          <div class="section-head">
+            <h2>Server Pulse</h2>
+            <button class="btn ghost sm" data-jump="health">Full Telemetry &amp; Cluster &rarr;</button>
+          </div>
           <div class="gauge-grid">
             <div class="gauge-card">
               <svg class="ring" viewBox="0 0 64 64"><circle class="track" cx="32" cy="32" r="25"/><circle id="ringCpu" class="fill" cx="32" cy="32" r="25" stroke="#3b82f6" stroke-dasharray="157.08" stroke-dashoffset="157.08"/></svg>
@@ -112,11 +181,157 @@
             </div>
             <div class="gauge-card">
               <svg class="ring" viewBox="0 0 64 64"><circle class="track" cx="32" cy="32" r="25"/><circle id="ringPool" class="fill" cx="32" cy="32" r="25" stroke="#22c55e" stroke-dasharray="157.08" stroke-dashoffset="157.08"/></svg>
-              <div><div class="gauge-label">Storage Pools</div><div class="gauge-val" id="valPool">--</div><div class="gauge-sub" id="subPool">Not connected</div></div>
+              <div><div class="gauge-label">Storage Pool</div><div class="gauge-val" id="valPool">--</div><div class="gauge-sub" id="subPool">Checking...</div></div>
             </div>
             <div class="gauge-card">
               <svg class="ring" viewBox="0 0 64 64"><circle class="track" cx="32" cy="32" r="25"/><circle id="ringNodes" class="fill" cx="32" cy="32" r="25" stroke="#f59e0b" stroke-dasharray="157.08" stroke-dashoffset="0"/></svg>
-              <div><div class="gauge-label">Cluster Nodes</div><div class="gauge-val" id="valNodes">1 Online</div><div class="gauge-sub" id="subUptime">Uptime --</div></div>
+              <div><div class="gauge-label">Connected Devices</div><div class="gauge-val" id="valNodes">1 Online</div><div class="gauge-sub" id="subUptime">Uptime --</div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- STORAGE -->
+        <section id="view-storage" class="view">
+          <div class="page-head">
+            <h1>Storage Pools &amp; Disks</h1>
+            <div class="page-actions">
+              <button class="btn ghost sm" id="storageRefreshBtn">Rescan</button>
+              <button class="btn ghost sm" id="openSnapModalBtn">+ Snapshot</button>
+              <button class="btn sm" id="openCreatePoolBtn">+ Create Pool</button>
+            </div>
+          </div>
+          <div id="storageContent"></div>
+          <div id="snapshotsContent" style="margin-top:14px;"></div>
+        </section>
+
+        <!-- FOLDERS -->
+        <section id="view-folders" class="view">
+          <div class="page-head">
+            <h1>Shared Folders</h1>
+            <div class="page-actions">
+              <button class="btn ghost sm" id="openRipCleanerBtn">Rip Cleaner</button>
+              <button class="btn ghost sm" id="openFileBrowserBtn">Browse Files</button>
+              <button class="btn sm" id="newShareBtn">+ New Folder</button>
+            </div>
+          </div>
+          <div id="foldersContent"></div>
+          <div id="fileBrowserWrap" style="margin-top:14px;display:none;"></div>
+        </section>
+
+        <!-- APPS -->
+        <section id="view-apps" class="view">
+          <div class="page-head">
+            <h1>Apps &amp; App Store</h1>
+            <div class="page-actions">
+              <button class="btn ghost sm" id="openComposeBtn">Import Compose</button>
+              <button class="btn ghost sm" id="openMediaVpnBtn">VPN &amp; Auto-Wire</button>
+              <button class="btn sm" id="openMediaStackBtn">Deploy Media Suite</button>
+            </div>
+          </div>
+          <div id="installedAppsWrap" style="margin-bottom:18px;"></div>
+          <div class="filter-bar" id="appFilterBar"></div>
+          <div class="grid-cards" id="appCatalogGrid"></div>
+        </section>
+
+        <!-- ARCADE -->
+        <section id="view-arcade" class="view">
+          <div class="page-head">
+            <h1>Arcade — Game Servers</h1>
+            <div class="page-actions">
+              <button class="btn sm" id="openModBrowserBtn">Modrinth Browser</button>
+            </div>
+          </div>
+          <div class="grid-cards" id="gamesCatalogGrid"></div>
+        </section>
+
+        <!-- VMS -->
+        <section id="view-vms" class="view">
+          <div class="page-head">
+            <h1>Virtual Machines</h1>
+            <div class="page-actions">
+              <button class="btn sm" id="openIsoModalBtn">+ Create VM</button>
+            </div>
+          </div>
+          <div id="liveVmsWrap" style="margin-bottom:18px;"></div>
+          <div class="card">
+            <div class="card-head"><div class="card-title">OS Templates</div></div>
+            <div class="grid-cards" id="vmTemplatesGrid"></div>
+          </div>
+        </section>
+
+        <!-- LOCAL AI SEARCH -->
+        <section id="view-ai" class="view">
+          <div class="page-head">
+            <h1>Local AI Search</h1>
+            <div class="page-actions">
+              <button class="btn ghost sm" id="aiRetryBtn">Retry Failed</button>
+              <button class="btn ghost sm" id="aiDupsBtn">Find Duplicates</button>
+              <button class="btn sm" id="openAddAIShareBtn">+ Index Folder</button>
+            </div>
+          </div>
+          <div class="card" style="margin-bottom:14px;">
+            <div style="display:flex;gap:8px;margin-bottom:10px;">
+              <input id="aiQueryInput" type="text" placeholder="Search indexed documents, notes, photos, or files in plain English..." style="flex:1;background:var(--input);border:1px solid var(--border-strong);color:var(--text);border-radius:10px;padding:10px 13px;font-size:13.5px;" />
+              <button class="btn" id="aiSearchBtn">Search</button>
+            </div>
+            <div id="aiStatusLine" style="font-size:12.5px;color:var(--muted);">Checking local AI indexer...</div>
+          </div>
+          <div id="aiSharesWrap" style="margin-bottom:14px;"></div>
+          <div id="aiResultsWrap"></div>
+        </section>
+
+        <!-- REMOTE ACCESS -->
+        <section id="view-network" class="view">
+          <div class="page-head">
+            <h1>Remote Access &amp; Domains</h1>
+            <div class="page-actions">
+              <button class="btn ghost sm" id="openAddRouteBtn">+ Publish App</button>
+              <button class="btn sm" id="openCfModalBtn">Connect Cloudflare Tunnel</button>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div class="card-title">Cloudflare Tunnel</div></div>
+              <div id="ingressStatusBox"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title">Published App URLs</div></div>
+              <div id="ingressRoutesBox"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- BACKUPS -->
+        <section id="view-backups" class="view">
+          <div class="page-head">
+            <h1>Backups &amp; Recovery</h1>
+            <div class="page-actions">
+              <button class="btn ghost sm" id="openPairBuddyBtn">+ Pair Buddy</button>
+              <button class="btn sm" id="openSeedModalBtn">Export Solar Seed</button>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div class="card-title">Buddy Backup Peers</div></div>
+              <div id="buddyPeersBox"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title">Solar Seed Recovery</div></div>
+              <div style="color:var(--muted);font-size:13px;line-height:1.55;">
+                Exports an Argon2id + AES-256-GCM encrypted <code>solar-seed.enc</code> snapshot and printable recovery sheet.
+              </div>
+              <div id="seedOutputBox" class="codebox" style="display:none;"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SYSTEM & CLUSTER (Proxmox-Grade Power Telemetry, Nodes, Services & Health) -->
+        <section id="view-health" class="view">
+          <div class="page-head">
+            <h1>System &amp; Cluster</h1>
+            <div class="page-actions">
+              <button class="btn ghost sm" id="checkUpdatesBtn">Check OS Updates</button>
+              <button class="btn sm" id="runHealthBtn">Run 20-Point Diagnostics</button>
             </div>
           </div>
 
@@ -143,191 +358,53 @@
             </div>
           </div>
 
-          <div class="grid-2">
+          <div class="grid-2" style="margin-bottom:14px;">
             <div class="card">
               <div class="card-head">
                 <div class="card-title">Cluster Nodes</div>
-                <button class="btn ghost sm" id="tableAddNodeBtn">+ Add Node</button>
+                <button class="btn ghost sm" id="tableAddNodeBtn">+ Add PC / Node</button>
               </div>
               <table>
-                <thead><tr><th>Node</th><th>Role</th><th>Specs</th><th>Status</th></tr></thead>
+                <thead><tr><th>Device</th><th>Role</th><th>Specs</th><th>Status</th></tr></thead>
                 <tbody id="nodesTableBody"></tbody>
               </table>
+              <div class="tree" id="clusterTree" style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px;"></div>
             </div>
             <div class="card">
               <div class="card-head">
-                <div class="card-title">Apps &amp; Services</div>
-                <button class="btn ghost sm" data-jump="apps">All Apps</button>
+                <div class="card-title">Running Stacks &amp; VMs</div>
+                <button class="btn ghost sm" data-jump="apps">Manage Apps</button>
               </div>
               <div id="workloadsSummary"></div>
             </div>
           </div>
-        </section>
 
-        <!-- STORAGE -->
-        <section id="view-storage" class="view">
-          <div class="page-head">
-            <h1>Storage Pools &amp; Disks</h1>
-            <div class="page-actions">
-              <button class="btn ghost sm" id="storageRefreshBtn">Rescan</button>
-              <button class="btn ghost sm" id="openSnapModalBtn">+ Snapshot</button>
-              <button class="btn sm" id="openCreatePoolBtn">+ Create ZFS Pool</button>
-            </div>
-          </div>
-          <div id="storageContent"></div>
-          <div id="snapshotsContent" style="margin-top:12px;"></div>
-        </section>
-
-        <!-- FOLDERS -->
-        <section id="view-folders" class="view">
-          <div class="page-head">
-            <h1>Shared Folders</h1>
-            <div class="page-actions">
-              <button class="btn ghost sm" id="openRipCleanerBtn">Rip Cleaner</button>
-              <button class="btn ghost sm" id="openFileBrowserBtn">Browse Files</button>
-              <button class="btn sm" id="newShareBtn">+ New Folder</button>
-            </div>
-          </div>
-          <div id="foldersContent"></div>
-          <div id="fileBrowserWrap" style="margin-top:12px;display:none;"></div>
-        </section>
-
-        <!-- APPS -->
-        <section id="view-apps" class="view">
-          <div class="page-head">
-            <h1>Applications</h1>
-            <div class="page-actions">
-              <button class="btn ghost sm" id="openComposeBtn">Import Compose</button>
-              <button class="btn ghost sm" id="openMediaVpnBtn">VPN &amp; Auto-Wire</button>
-              <button class="btn sm" id="openMediaStackBtn">Deploy Media Suite</button>
-            </div>
-          </div>
-          <div id="installedAppsWrap" style="margin-bottom:16px;"></div>
-          <div class="filter-bar" id="appFilterBar"></div>
-          <div class="grid-cards" id="appCatalogGrid"></div>
-        </section>
-
-        <!-- ARCADE -->
-        <section id="view-arcade" class="view">
-          <div class="page-head">
-            <h1>Arcade — Game Servers</h1>
-            <div class="page-actions">
-              <button class="btn sm" id="openModBrowserBtn">Modrinth Browser</button>
-            </div>
-          </div>
-          <div class="grid-cards" id="gamesCatalogGrid"></div>
-        </section>
-
-        <!-- VMS -->
-        <section id="view-vms" class="view">
-          <div class="page-head">
-            <h1>Virtual Machines</h1>
-            <div class="page-actions">
-              <button class="btn sm" id="openIsoModalBtn">+ Create VM</button>
-            </div>
-          </div>
-          <div id="liveVmsWrap" style="margin-bottom:16px;"></div>
-          <div class="card">
-            <div class="card-head"><div class="card-title">OS Templates</div></div>
-            <div class="grid-cards" id="vmTemplatesGrid"></div>
-          </div>
-        </section>
-
-        <!-- LOCAL AI SEARCH -->
-        <section id="view-ai" class="view">
-          <div class="page-head">
-            <h1>Local AI Search &amp; Indexer</h1>
-            <div class="page-actions">
-              <button class="btn ghost sm" id="aiRetryBtn">Retry Failed</button>
-              <button class="btn ghost sm" id="aiDupsBtn">Find Duplicates</button>
-              <button class="btn sm" id="openAddAIShareBtn">+ Index Folder</button>
-            </div>
-          </div>
-          <div class="card" style="margin-bottom:12px;">
-            <div style="display:flex;gap:8px;margin-bottom:10px;">
-              <input id="aiQueryInput" type="text" placeholder="Search indexed files, documents, notes, or media..." style="flex:1;background:var(--input);border:1px solid var(--border-strong);color:var(--text);border-radius:7px;padding:8px 11px;font-size:13px;" />
-              <button class="btn" id="aiSearchBtn">Search</button>
-            </div>
-            <div id="aiStatusLine" style="font-size:12px;color:var(--muted);">Checking indexer...</div>
-          </div>
-          <div id="aiSharesWrap" style="margin-bottom:12px;"></div>
-          <div id="aiResultsWrap"></div>
-        </section>
-
-        <!-- REMOTE ACCESS -->
-        <section id="view-network" class="view">
-          <div class="page-head">
-            <h1>Remote Access &amp; Domains</h1>
-            <div class="page-actions">
-              <button class="btn ghost sm" id="openAddRouteBtn">+ Expose App</button>
-              <button class="btn sm" id="openCfModalBtn">Connect Cloudflare Tunnel</button>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="card">
-              <div class="card-head"><div class="card-title">Cloudflare Tunnel</div></div>
-              <div id="ingressStatusBox"></div>
-            </div>
-            <div class="card">
-              <div class="card-head"><div class="card-title">Published Routes</div></div>
-              <div id="ingressRoutesBox"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- BACKUPS -->
-        <section id="view-backups" class="view">
-          <div class="page-head">
-            <h1>Backups &amp; Recovery</h1>
-            <div class="page-actions">
-              <button class="btn ghost sm" id="openPairBuddyBtn">+ Pair Buddy</button>
-              <button class="btn sm" id="openSeedModalBtn">Export Solar Seed</button>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="card">
-              <div class="card-head"><div class="card-title">Buddy Backup Peers</div></div>
-              <div id="buddyPeersBox"></div>
-            </div>
-            <div class="card">
-              <div class="card-head"><div class="card-title">Solar Seed Recovery</div></div>
-              <div style="color:var(--muted);font-size:12.5px;line-height:1.55;">
-                Exports an Argon2id + AES-256-GCM encrypted <code>solar-seed.enc</code> snapshot and printable recovery sheet.
-              </div>
-              <div id="seedOutputBox" class="codebox" style="display:none;"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- HEALTH -->
-        <section id="view-health" class="view">
-          <div class="page-head">
-            <h1>System Health &amp; Updates</h1>
-            <div class="page-actions">
-              <button class="btn ghost sm" id="checkUpdatesBtn">Check TrueNAS Updates</button>
-              <button class="btn sm" id="runHealthBtn">Run Diagnostics</button>
-            </div>
-          </div>
           <div id="updatesBanner" style="display:none;margin-bottom:12px;"></div>
           <div id="healthContent" style="margin-bottom:12px;"></div>
           <div id="diagResultsWrap"></div>
         </section>
+        </div>
       </main>
     </div>
+  </div>
 
-    <!-- Bottom Collapsible Proxmox Task Bar -->
-    <footer class="taskbar" id="taskbar">
-      <div class="taskbar-head" id="taskbarToggle">
-        <span><strong>Tasks</strong> &nbsp;&middot;&nbsp; <span id="taskSummary">Ready</span></span>
-        <span id="taskChevron">&#9650; Expand</span>
+  <!-- Slide-Over Activity Drawer -->
+  <div class="drawer-backdrop" id="activityDrawer">
+    <div class="drawer">
+      <div class="drawer-head">
+        <div>
+          <h2 style="margin:0;font-size:17px;">Recent Activity</h2>
+          <div id="taskSummary" style="font-size:12px;color:var(--muted);margin-top:2px;">Ready</div>
+        </div>
+        <button class="btn ghost sm" id="closeActivityBtn">Close</button>
       </div>
-      <div class="taskbar-body">
+      <div class="drawer-body">
         <table>
-          <thead><tr><th>Time</th><th>Node</th><th>Task</th><th>Status</th><th>Output</th></tr></thead>
+          <thead><tr><th>Time</th><th>Task</th><th>Status</th></tr></thead>
           <tbody id="tasksTableBody"></tbody>
         </table>
       </div>
-    </footer>
+    </div>
   </div>
 
   <!-- Connect TrueNAS Modal -->
