@@ -806,9 +806,11 @@ async function checkAuth() {
     state.auth = d;
     renderAuthOverlay();
     if (d.authenticated) {
+      if (d.server_name) document.getElementById('summaryTitle').textContent = d.server_name + ' — Summary';
       pollMetrics();
       refreshAll();
       if (!metricsTimer) metricsTimer = setInterval(pollMetrics, 2000);
+      if (!d.onboarding_complete) openGuidedWizard();
     }
   } catch (_) {}
 }
@@ -836,6 +838,315 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
   await fetch('/api/v1/auth/logout', { method: 'POST' });
   await checkAuth();
 });
+
+// =========================================================================
+// Plain-English 6-Step Guided Setup Wizard ("Ask simple questions, do it all")
+// =========================================================================
+const wiz = {
+  step: 0,
+  data: null,
+  pollTimer: null,
+  plan: {
+    server_name: 'Home Server',
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Los_Angeles',
+    create_pool: false,
+    pool_name: 'tank',
+    pool_topology: 'MIRROR',
+    pool_disks: [],
+    bundles: ['media', 'photos', 'ai-search'],
+    vpn_mode: 'skip',
+    vpn_provider: 'mullvad',
+    vpn_wg0_conf: '',
+    vpn_username: '',
+    vpn_password: '',
+    vpn_region: 'Switzerland',
+    remote_mode: 'lan-only',
+    cf_domain: '',
+    cf_api_token: ''
+  }
+};
+const WIZ_STEP_LABELS = ['1. Server', '2. Drives', '3. Features', '4. VPN', '5. Remote', '6. Build'];
+
+async function openGuidedWizard() {
+  try {
+    const d = await (await fetch('/api/v1/wizard/state')).json();
+    wiz.data = d;
+    wiz.step = 0;
+    wiz.plan.server_name = d.server_name || 'Home Server';
+    if (d.timezone) wiz.plan.timezone = d.timezone;
+    if (Array.isArray(d.selected_bundles) && d.selected_bundles.length > 0) {
+      wiz.plan.bundles = [...d.selected_bundles];
+    }
+    if (d.recommended_storage && d.unused_disks && d.unused_disks.length > 0 && (!d.pools || d.pools.length === 0)) {
+      wiz.plan.create_pool = true;
+      wiz.plan.pool_topology = d.recommended_storage.topology || 'MIRROR';
+      wiz.plan.pool_disks = d.unused_disks.map(x => x.name);
+    } else {
+      wiz.plan.create_pool = false;
+      wiz.plan.pool_disks = (d.unused_disks || []).map(x => x.name);
+    }
+    document.getElementById('wizOverlay').classList.add('open');
+    renderWizard();
+  } catch (e) { console.error('Wizard load failed:', e); }
+}
+
+function closeGuidedWizard() {
+  if (wiz.pollTimer) { clearInterval(wiz.pollTimer); wiz.pollTimer = null; }
+  document.getElementById('wizOverlay').classList.remove('open');
+  refreshAll();
+}
+
+document.getElementById('openWizardBtn').addEventListener('click', openGuidedWizard);
+document.getElementById('wizSkipBtn').addEventListener('click', async () => {
+  await fetch('/api/v1/wizard/skip', { method: 'POST' });
+  closeGuidedWizard();
+});
+
+function renderWizard() {
+  const bar = document.getElementById('wizStepBar');
+  bar.innerHTML = WIZ_STEP_LABELS.map((lbl, i) =>
+    `<div class="wiz-step-pill ${i === wiz.step ? 'active' : (i < wiz.step ? 'done' : '')}">${lbl}</div>`
+  ).join('');
+
+  const body = document.getElementById('wizBody');
+  const foot = document.getElementById('wizFoot');
+  const d = wiz.data || {};
+  const p = wiz.plan;
+
+  if (wiz.step === 0) {
+    body.innerHTML = `
+      <h2 class="wiz-title">Let's set up your server</h2>
+      <div class="wiz-sub">Answer a few quick questions and SolarOS will configure your drives, folders, VPN, apps, AI file search, and remote access automatically.</div>
+      <div style="margin:12px 0;">${d.truenas_connected ? `<span class="badge ok">TrueNAS Storage Engine Connected Automatically</span>` : `<span class="badge warn">TrueNAS Engine Not Connected Yet</span>`}</div>
+      <div class="field"><label>What should we call this server?</label><input id="wServerName" type="text" value="${p.server_name}" placeholder="Home Server" /></div>
+      <div class="field"><label>Your Timezone (auto-detected)</label><input id="wTz" type="text" value="${p.timezone}" /></div>
+    `;
+    foot.innerHTML = `<span style="color:var(--dim);font-size:12px;">Takes about 2 minutes</span><button class="btn" id="wNext">Next: Your Drives &rarr;</button>`;
+    document.getElementById('wNext').onclick = () => {
+      p.server_name = document.getElementById('wServerName').value.trim() || 'Home Server';
+      p.timezone = document.getElementById('wTz').value.trim() || 'America/Los_Angeles';
+      wiz.step = 1; renderWizard();
+    };
+    return;
+  }
+
+  if (wiz.step === 1) {
+    const pools = d.pools || [];
+    const unused = d.unused_disks || [];
+    const rec = d.recommended_storage;
+    let html = `<h2 class="wiz-title">Your Storage Drives</h2>`;
+    if (pools.length > 0) {
+      html += `<div class="wiz-sub">Your storage pool <strong>${pools[0].name}</strong> (${fmtBytes(pools[0].size)}) is already set up! SolarOS will automatically organize your Media, Photos, Documents, and App folders on it.</div>`;
+    } else if (unused.length > 0) {
+      html += `<div class="wiz-sub">We found <strong>${unused.length} empty drive(s)</strong> ready for your files. ${rec ? `Recommended: <strong>${rec.topology}</strong> (${fmtBytes(rec.usable_bytes)} usable — ${rec.reason}).` : ''}</div>`;
+      html += `<div class="card" style="margin-top:10px;">
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer;"><input id="wCreatePool" type="checkbox" ${p.create_pool?'checked':''} style="width:auto;" /><strong>Set up these drives automatically</strong></label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="field"><label>Storage Name</label><input id="wPoolName" type="text" value="${p.pool_name}" /></div>
+          <div class="field"><label>Protection Level</label><select id="wPoolTopo">
+            <option value="MIRROR" ${p.pool_topology==='MIRROR'?'selected':''}>Mirror (Safe, 2+ drives)</option>
+            <option value="RAIDZ1" ${p.pool_topology==='RAIDZ1'?'selected':''}>RAIDZ1 (Survives 1 failure, 3+ drives)</option>
+            <option value="RAIDZ2" ${p.pool_topology==='RAIDZ2'?'selected':''}>RAIDZ2 (Survives 2 failures, 4+ drives)</option>
+            <option value="STRIPE" ${p.pool_topology==='STRIPE'?'selected':''}>Single / No Parity (1+ drives)</option>
+          </select></div>
+        </div>
+        <div style="margin-top:6px;">${unused.map(u => `<div style="font-size:12px;color:var(--muted);padding:3px 0;">&bull; <strong>/dev/${u.name}</strong> — ${u.model || 'Drive'} (${fmtBytes(u.size)})</div>`).join('')}</div>
+      </div>`;
+    } else {
+      html += `<div class="wiz-sub">No extra data drives are plugged in yet (only your OS boot drive is installed). That's totally fine—you can finish picking your preferences right now and re-open <strong>Setup Wizard</strong> anytime after adding data drives!</div>`;
+    }
+    body.innerHTML = html;
+    foot.innerHTML = `<button class="btn ghost" id="wBack">&larr; Back</button><button class="btn" id="wNext">Next: Pick Features &rarr;</button>`;
+    document.getElementById('wBack').onclick = () => { wiz.step = 0; renderWizard(); };
+    document.getElementById('wNext').onclick = () => {
+      const cb = document.getElementById('wCreatePool');
+      if (cb) {
+        p.create_pool = cb.checked;
+        p.pool_name = document.getElementById('wPoolName').value.trim() || 'tank';
+        p.pool_topology = document.getElementById('wPoolTopo').value;
+      }
+      wiz.step = 2; renderWizard();
+    };
+    return;
+  }
+
+  if (wiz.step === 2) {
+    const bundles = d.bundles || [];
+    body.innerHTML = `
+      <h2 class="wiz-title">What do you want your server to do?</h2>
+      <div class="wiz-sub">Pick everything you want—SolarOS installs, connects, and updates them automatically.</div>
+      <div class="wiz-grid" style="margin-top:10px;">
+        ${bundles.map(b => {
+          const on = p.bundles.includes(b.id);
+          return `<button type="button" class="wiz-choice ${on?'selected':''}" data-bundle="${b.id}">
+            <div class="wiz-choice-head"><span>${b.title}</span><span class="badge ${on?'ok':'info'}">${on?'Selected':'Add'}</span></div>
+            <div style="font-size:11.5px;color:#93c5fd;">${b.tagline}</div>
+            <div class="wiz-choice-desc">${b.description}</div>
+          </button>`;
+        }).join('')}
+      </div>
+    `;
+    body.querySelectorAll('[data-bundle]').forEach(btn => btn.onclick = () => {
+      const id = btn.dataset.bundle;
+      if (p.bundles.includes(id)) p.bundles = p.bundles.filter(x => x !== id);
+      else p.bundles.push(id);
+      renderWizard();
+    });
+    foot.innerHTML = `<button class="btn ghost" id="wBack">&larr; Back</button><button class="btn" id="wNext">Next: VPN Setup &rarr;</button>`;
+    document.getElementById('wBack').onclick = () => { wiz.step = 1; renderWizard(); };
+    document.getElementById('wNext').onclick = () => { wiz.step = 3; renderWizard(); };
+    return;
+  }
+
+  if (wiz.step === 3) {
+    const providers = d.vpn_providers || [];
+    const selProv = providers.find(x => x.id === p.vpn_provider) || providers[0];
+    const showForm = p.vpn_mode !== 'skip';
+    body.innerHTML = `
+      <h2 class="wiz-title">Which VPN are you using?</h2>
+      <div class="wiz-sub">SolarOS locks qBittorrent strictly behind a Gluetun kill-switch so downloads stop instantly if the VPN ever drops.</div>
+      <div class="wiz-grid" style="margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));">
+        ${providers.map(v => {
+          const on = showForm && p.vpn_provider === v.id;
+          return `<button type="button" class="wiz-choice ${on?'selected':''}" data-vpn="${v.id}">
+            <div class="wiz-choice-head"><span>${v.name}</span>${v.badge?`<span class="badge ${v.recommended?'ok':'info'}">${v.badge}</span>`:''}</div>
+          </button>`;
+        }).join('')}
+        <button type="button" class="wiz-choice ${!showForm?'selected':''}" data-vpn="skip">
+          <div class="wiz-choice-head"><span>Skip for now</span></div>
+          <div class="wiz-choice-desc">I'll add a VPN later</div>
+        </button>
+      </div>
+      ${showForm && selProv ? `
+        <div class="card" style="margin-top:12px;">
+          <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:10px;">
+            ${selProv.setup_hint} ${selProv.help_url ? `<a href="${selProv.help_url}" target="_blank" style="color:#60a5fa;">Open ${selProv.name} &nearr;</a>` : ''}
+          </div>
+          ${selProv.supports_wg_conf ? `
+            <div class="field">
+              <label>Upload or paste your <code>wg0.conf</code> file</label>
+              <input id="wVpnFile" type="file" accept=".conf,.txt" style="margin-bottom:6px;font-size:12px;color:var(--muted);" />
+              <textarea id="wVpnConf" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = ...&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = ...">${p.vpn_wg0_conf}</textarea>
+            </div>
+          ` : `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div class="field"><label>${selProv.name} Username</label><input id="wVpnUser" type="text" value="${p.vpn_username}" placeholder="p1234567" /></div>
+              <div class="field"><label>Password</label><input id="wVpnPass" type="password" value="${p.vpn_password}" /></div>
+            </div>
+            <div class="field"><label>Preferred Server Country</label><input id="wVpnRegion" type="text" value="${p.vpn_region}" placeholder="Switzerland" /></div>
+          `}
+        </div>
+      ` : ''}
+    `;
+    body.querySelectorAll('[data-vpn]').forEach(btn => btn.onclick = () => {
+      const id = btn.dataset.vpn;
+      if (id === 'skip') { p.vpn_mode = 'skip'; }
+      else {
+        p.vpn_provider = id;
+        const found = providers.find(x => x.id === id);
+        p.vpn_mode = (found && found.supports_wg_conf) ? 'wireguard_conf' : 'openvpn_creds';
+      }
+      renderWizard();
+    });
+    const fIn = document.getElementById('wVpnFile');
+    if (fIn) fIn.onchange = async e => {
+      if (e.target.files[0]) {
+        p.vpn_wg0_conf = await e.target.files[0].text();
+        document.getElementById('wVpnConf').value = p.vpn_wg0_conf;
+      }
+    };
+    foot.innerHTML = `<button class="btn ghost" id="wBack">&larr; Back</button><button class="btn" id="wNext">Next: Remote Access &rarr;</button>`;
+    document.getElementById('wBack').onclick = () => { wiz.step = 2; renderWizard(); };
+    document.getElementById('wNext').onclick = () => {
+      if (document.getElementById('wVpnConf')) p.vpn_wg0_conf = document.getElementById('wVpnConf').value;
+      if (document.getElementById('wVpnUser')) p.vpn_username = document.getElementById('wVpnUser').value;
+      if (document.getElementById('wVpnPass')) p.vpn_password = document.getElementById('wVpnPass').value;
+      if (document.getElementById('wVpnRegion')) p.vpn_region = document.getElementById('wVpnRegion').value;
+      wiz.step = 4; renderWizard();
+    };
+    return;
+  }
+
+  if (wiz.step === 4) {
+    body.innerHTML = `
+      <h2 class="wiz-title">Access from outside your home?</h2>
+      <div class="wiz-sub">Zero router port-forwarding required. Your home IP stays hidden.</div>
+      <div class="wiz-grid" style="margin-top:10px;">
+        <button type="button" class="wiz-choice ${p.remote_mode==='lan-only'?'selected':''}" data-rem="lan-only">
+          <div class="wiz-choice-head"><span>Home Network Only</span><span class="badge ok">Safest</span></div>
+          <div class="wiz-choice-desc">Only reachable on your home Wi-Fi or Tailscale VPN.</div>
+        </button>
+        <button type="button" class="wiz-choice ${p.remote_mode==='cloudflare'?'selected':''}" data-rem="cloudflare">
+          <div class="wiz-choice-head"><span>My Own Domain (Cloudflare)</span><span class="badge info">Free</span></div>
+          <div class="wiz-choice-desc">Give your media &amp; photos clean URLs like <code>watch.yourdomain.com</code> automatically.</div>
+        </button>
+      </div>
+      ${p.remote_mode === 'cloudflare' ? `
+        <div class="card" style="margin-top:12px;">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Just enter your domain and 1 Cloudflare API Token — SolarOS automatically looks up your Account &amp; Zone IDs!</div>
+          <div class="field"><label>Your Domain</label><input id="wCfDomain" type="text" value="${p.cf_domain}" placeholder="myhome.com" /></div>
+          <div class="field"><label>Cloudflare API Token</label><input id="wCfToken" type="password" value="${p.cf_api_token}" placeholder="Paste token (Zone:Read, DNS:Edit, Tunnel:Edit)" /></div>
+        </div>
+      ` : ''}
+    `;
+    body.querySelectorAll('[data-rem]').forEach(btn => btn.onclick = () => { p.remote_mode = btn.dataset.rem; renderWizard(); });
+    foot.innerHTML = `<button class="btn ghost" id="wBack">&larr; Back</button><button class="btn" id="wNext">Review &amp; Build &rarr;</button>`;
+    document.getElementById('wBack').onclick = () => { wiz.step = 3; renderWizard(); };
+    document.getElementById('wNext').onclick = () => {
+      if (document.getElementById('wCfDomain')) p.cf_domain = document.getElementById('wCfDomain').value.trim();
+      if (document.getElementById('wCfToken')) p.cf_api_token = document.getElementById('wCfToken').value.trim();
+      wiz.step = 5; renderWizard();
+    };
+    return;
+  }
+
+  // Step 5: Review & Live Orchestration Runner
+  body.innerHTML = `
+    <h2 class="wiz-title">Ready to build <span>${p.server_name}</span></h2>
+    <div class="wiz-sub">Click <strong>Build My Server</strong> and SolarOS will configure everything below automatically.</div>
+    <div id="wizRunWrap" style="margin-top:10px;">
+      <div class="card">
+        <div style="font-size:13px;line-height:1.8;">
+          <div><strong>Server:</strong> ${p.server_name} (${p.timezone})</div>
+          <div><strong>Storage:</strong> ${p.create_pool ? `Create ${p.pool_topology} pool '${p.pool_name}' on ${p.pool_disks.length} drive(s)` : ((d.pools||[]).length ? `Use existing pool '${d.pools[0].name}'` : 'Skip for now (no extra drives yet)')}</div>
+          <div><strong>Features:</strong> ${p.bundles.length ? p.bundles.join(', ') : 'None selected'}</div>
+          <div><strong>VPN Kill-Switch:</strong> ${p.vpn_mode === 'skip' ? 'Skipped for now' : p.vpn_provider + ' (' + p.vpn_mode + ')'}</div>
+          <div><strong>Remote Access:</strong> ${p.remote_mode === 'cloudflare' && p.cf_domain ? 'Cloudflare Tunnel (' + p.cf_domain + ')' : 'Home Network Only'}</div>
+        </div>
+      </div>
+    </div>
+  `;
+  foot.innerHTML = `<button class="btn ghost" id="wBack">&larr; Back</button><button class="btn" id="wBuildBtn" style="background:var(--solar);color:#090c11;">Build My Server</button>`;
+  document.getElementById('wBack').onclick = () => { wiz.step = 4; renderWizard(); };
+  document.getElementById('wBuildBtn').onclick = runGuidedWizard;
+}
+
+async function runGuidedWizard() {
+  const btn = document.getElementById('wBuildBtn');
+  btn.disabled = true; btn.textContent = 'Building...';
+  await fetch('/api/v1/wizard/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(wiz.plan) });
+  const renderProgress = async () => {
+    const res = await (await fetch('/api/v1/wizard/progress')).json();
+    const run = res.run;
+    if (!run) return;
+    document.getElementById('wizRunWrap').innerHTML = (run.steps || []).map(s => {
+      const cls = s.status === 'done' ? 'ok' : (s.status === 'error' ? 'err' : (s.status === 'running' ? 'info' : 'warn'));
+      return `<div class="wiz-run-row"><div><strong>${s.title}</strong><div style="font-size:12px;color:var(--muted);margin-top:2px;">${s.message || 'Waiting...'}</div></div><span class="badge ${cls}">${s.status}</span></div>`;
+    }).join('');
+    if (run.complete) {
+      if (wiz.pollTimer) { clearInterval(wiz.pollTimer); wiz.pollTimer = null; }
+      const statusTxt = run.has_error
+        ? `<span style="color:#fbbf24;font-weight:600;">Finished with a warning — review details above</span>`
+        : `<span style="color:#4ade80;font-weight:600;">Setup complete!</span>`;
+      document.getElementById('wizFoot').innerHTML = `${statusTxt}<div style="display:flex;gap:8px;">${run.has_error?'<button class="btn ghost" id="wRetryBtn">&larr; Back</button>':''}<button class="btn" id="wDoneBtn">Open SolarOS Dashboard</button></div>`;
+      const rb = document.getElementById('wRetryBtn');
+      if (rb) rb.onclick = () => { wiz.step = 3; renderWizard(); };
+      document.getElementById('wDoneBtn').onclick = closeGuidedWizard;
+    }
+  };
+  await renderProgress();
+  wiz.pollTimer = setInterval(renderProgress, 1000);
+}
 
 checkAuth();
 setInterval(refreshAll, 15000);

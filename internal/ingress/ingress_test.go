@@ -47,6 +47,42 @@ func TestCloudflareOneClickTunnelFlow(t *testing.T) {
 	}
 }
 
+func TestDiscoverZoneAndAccount(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer cf-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/zones" && r.URL.Query().Get("name") == "myhome.dev" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"result": []map[string]any{
+					{
+						"id":      "zone-abc",
+						"name":    "myhome.dev",
+						"account": map[string]string{"id": "acc-xyz"},
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []any{}})
+	}))
+	defer srv.Close()
+
+	cf := &CloudflareClient{BaseURL: srv.URL, APIToken: "cf-tok", HTTPClient: srv.Client()}
+	accID, zoneID, err := cf.DiscoverZoneAndAccount(context.Background(), "  MyHome.Dev ")
+	if err != nil {
+		t.Fatalf("DiscoverZoneAndAccount failed: %v", err)
+	}
+	if accID != "acc-xyz" || zoneID != "zone-abc" {
+		t.Fatalf("unexpected ids: acc=%q zone=%q", accID, zoneID)
+	}
+	if _, _, err := cf.DiscoverZoneAndAccount(context.Background(), "missing.dev"); err == nil {
+		t.Fatalf("expected error for unknown domain")
+	}
+}
+
 func TestRouteSafetyPINGateAndSmartTVApproval(t *testing.T) {
 	if err := ValidateRouteSafety("qbittorrent", "cloudflare-tunnel", "none"); !errors.Is(err, ErrUnsafePublicExposure) {
 		t.Fatalf("expected ErrUnsafePublicExposure for unauthenticated public qbittorrent, got %v", err)

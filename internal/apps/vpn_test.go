@@ -46,4 +46,16 @@ AllowedIPs = 0.0.0.0/0,::/0
 	if !st.Reachable || st.PublicIP != "203.0.113.9" || st.Country != "Switzerland" {
 		t.Fatalf("unexpected Gluetun VPN status: %+v", st)
 	}
+
+	envPath := filepath.Join(dir, "gluetun", "vpn.env")
+	credsCfg, err := WriteProviderCreds(envPath, "pia", "p1234567", "super-secret", "Switzerland")
+	if err != nil {
+		t.Fatalf("WriteProviderCreds failed: %v", err)
+	}
+	if credsCfg.GluetunProvider != "private internet access" || credsCfg.Redacted().Password != "" {
+		t.Fatalf("unexpected provider creds config: %+v", credsCfg)
+	}
+	if len(SupportedVPNProviders()) < 6 {
+		t.Fatalf("expected curated VPN provider roster")
+	}
 }

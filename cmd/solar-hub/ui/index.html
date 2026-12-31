@@ -31,6 +31,7 @@
           <span class="dot dim" id="tnDot"></span>
           <span id="tnPillLabel">Connect TrueNAS</span>
         </button>
+        <button class="btn ghost sm" id="openWizardBtn">Setup Wizard</button>
         <button class="btn ghost sm" id="openJoinBtn">+ Add Node</button>
         <button class="btn ghost sm" id="logoutBtn" style="display:none;">Sign Out</button>
       </div>
@@ -556,11 +557,14 @@
   <div class="modal-backdrop" id="modalCF">
     <div class="modal">
       <h2>Connect Cloudflare Tunnel</h2>
-      <div class="sub">Creates a managed Cloudflare Tunnel and configures automatic DNS CNAME routing.</div>
-      <div class="field"><label>Cloudflare Account ID</label><input id="cfAcc" type="text" /></div>
-      <div class="field"><label>Cloudflare Zone ID</label><input id="cfZone" type="text" /></div>
+      <div class="sub">Enter your domain and a single Cloudflare API token — SolarOS automatically looks up your Account &amp; Zone IDs, creates the tunnel, and configures DNS.</div>
       <div class="field"><label>Domain</label><input id="cfDomain" type="text" placeholder="yourdomain.com" /></div>
-      <div class="field"><label>Scoped API Token (Tunnel:Edit, DNS:Edit)</label><input id="cfToken" type="password" /></div>
+      <div class="field"><label>Cloudflare API Token (Zone:Read, DNS:Edit, Tunnel:Edit)</label><input id="cfToken" type="password" /></div>
+      <details style="margin-bottom:10px;color:var(--muted);font-size:12px;">
+        <summary style="cursor:pointer;">Optional: Manual Account / Zone IDs (auto-detected if left blank)</summary>
+        <div class="field" style="margin-top:8px;"><label>Account ID (optional)</label><input id="cfAcc" type="text" /></div>
+        <div class="field"><label>Zone ID (optional)</label><input id="cfZone" type="text" /></div>
+      </details>
       <div id="cfErr" style="color:var(--err);font-size:12px;display:none;"></div>
       <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="cfSubmitBtn">Create Tunnel</button></div>
     </div>
@@ -619,6 +623,25 @@
         <button class="btn ghost" id="cmpWrapBtn">Validate</button>
         <button class="btn" id="cmpDeployBtn">Deploy to TrueNAS</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Full-Screen Plain-English Guided Setup Wizard -->
+  <div class="wiz-overlay" id="wizOverlay">
+    <div class="wiz-card">
+      <div class="wiz-top">
+        <div class="brand">
+          <svg viewBox="0 0 24 24" fill="none">
+            <polygon points="12,2 21,7 21,17 12,22 3,17 3,7" stroke="#f59e0b" stroke-width="2" fill="rgba(245,158,11,0.14)"/>
+            <circle cx="12" cy="12" r="3.5" fill="#f59e0b"/>
+          </svg>
+          <span>SolarOS Guided Setup</span>
+        </div>
+        <button class="btn ghost sm" id="wizSkipBtn">Skip to Dashboard</button>
+      </div>
+      <div class="wiz-steps" id="wizStepBar"></div>
+      <div id="wizBody"></div>
+      <div class="wiz-foot" id="wizFoot"></div>
     </div>
   </div>
 

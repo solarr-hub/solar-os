@@ -36,6 +36,7 @@ import (
 	"github.com/solarr-hub/solar-os/internal/telemetry"
 	"github.com/solarr-hub/solar-os/internal/truenas"
 	"github.com/solarr-hub/solar-os/internal/vms"
+	"github.com/solarr-hub/solar-os/internal/wizard"
 )
 
 //go:embed ui/*
@@ -136,6 +137,7 @@ func main() {
 	var tnMu sync.RWMutex
 	var tnClient *truenas.Client
 	modrinth := arcade.NewModrinthClient()
+	wizTracker := wizard.NewTracker()
 
 	// Auto-connect TrueNAS SCALE from SQLite, env vars, or ISO first-boot bootstrap file.
 	tryConnectTrueNAS := func(cfg truenas.Config, source string, save bool) bool {
@@ -241,7 +243,7 @@ func main() {
 
 	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.7.0"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.8.0"})
 	})
 
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
@@ -252,10 +254,18 @@ func main() {
 		}
 		user, authed := authMgr.ValidateSession(auth.ExtractToken(r))
 		tnConnected := getTN() != nil
+		var onboarded bool
+		_, _ = sqlDB.GetSetting("onboarding_complete", &onboarded)
+		var profile struct {
+			ServerName string `json:"server_name"`
+		}
+		_, _ = sqlDB.GetSetting("server_profile", &profile)
 		resp := map[string]any{
-			"setup_required":    !hasUsers,
-			"authenticated":     authed,
-			"truenas_connected": tnConnected,
+			"setup_required":      !hasUsers,
+			"authenticated":       authed,
+			"truenas_connected":   tnConnected,
+			"onboarding_complete": onboarded,
+			"server_name":         profile.ServerName,
 		}
 		if authed {
 			resp["user"] = user
@@ -790,7 +800,12 @@ func main() {
 			composeYAML = apps.RenderGameCompose(*found, appName, req.PoolMount, req.RAMGB, req.Port, req.MCLoader)
 		case "media-suite":
 			appName = "solar-media-suite"
-			y, err := apps.RenderMediaSuiteCompose(*mediaTemplate, req.PoolMount, req.TZ)
+			var savedVPN apps.WireGuardConfig
+			var vpnPtr *apps.WireGuardConfig
+			if ok, _ := sqlDB.GetSetting("media_vpn_config", &savedVPN); ok && savedVPN.SavedPath != "" {
+				vpnPtr = &savedVPN
+			}
+			y, err := apps.RenderMediaSuiteComposeWithVPN(*mediaTemplate, req.PoolMount, req.TZ, vpnPtr)
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
@@ -1379,6 +1394,16 @@ func main() {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		tid := taskLog.Start(hostname, "Provision Cloudflare Tunnel ("+req.Domain+")")
 		cf := ingress.NewCloudflareClient(req.APIToken)
+		if strings.TrimSpace(req.AccountID) == "" || strings.TrimSpace(req.ZoneID) == "" {
+			accID, zoneID, discErr := cf.DiscoverZoneAndAccount(r.Context(), req.Domain)
+			if discErr != nil {
+				taskLog.Finish(tid, tasks.StatusError, discErr.Error())
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": discErr.Error()})
+				return
+			}
+			req.AccountID = accID
+			req.ZoneID = zoneID
+		}
 		tun, err := cf.CreateManagedTunnel(r.Context(), req.AccountID, "solaros-"+hostname)
 		if err != nil {
 			taskLog.Finish(tid, tasks.StatusError, err.Error())
@@ -1550,6 +1575,374 @@ func main() {
 		dec.Secrets = nil // never echo raw secrets back to UI
 		taskLog.Record(hostname, "Verified encrypted Solar Seed", tasks.StatusOK, dec.Cluster.Name)
 		writeJSON(w, http.StatusOK, map[string]any{"valid": true, "seed": dec})
+	})
+
+	// --- Guided First-Boot Setup Wizard (Plain-English End-to-End Orchestrator) ---
+	mux.HandleFunc("GET /api/v1/wizard/state", func(w http.ResponseWriter, r *http.Request) {
+		var onboarded bool
+		_, _ = sqlDB.GetSetting("onboarding_complete", &onboarded)
+		var profile struct {
+			ServerName string `json:"server_name"`
+			Timezone   string `json:"timezone"`
+		}
+		_, _ = sqlDB.GetSetting("server_profile", &profile)
+		if profile.ServerName == "" {
+			profile.ServerName = hostname
+		}
+		if profile.Timezone == "" {
+			profile.Timezone = "America/Los_Angeles"
+		}
+		var savedVPN apps.WireGuardConfig
+		hasVPN, _ := sqlDB.GetSetting("media_vpn_config", &savedVPN)
+		var cf cfSavedConfig
+		hasCF, _ := sqlDB.GetSetting("cloudflare_config", &cf)
+		var savedBundles []string
+		_, _ = sqlDB.GetSetting("wizard_selected_bundles", &savedBundles)
+
+		tnSnap := truenas.Snapshot{Connected: false, Disks: []truenas.Disk{}, UnusedDisks: []truenas.Disk{}, Pools: []truenas.Pool{}}
+		var rec *storage.PoolRecommendation
+		if c := getTN(); c != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			tnSnap = c.FetchSnapshot(ctx)
+			cancel()
+			if len(tnSnap.UnusedDisks) > 0 {
+				cands := make([]storage.DiskCandidate, 0, len(tnSnap.UnusedDisks))
+				for _, d := range tnSnap.UnusedDisks {
+					cands = append(cands, storage.DiskCandidate{
+						Device: d.Name, Model: d.Model, Serial: d.Serial, SizeBytes: d.Size,
+						SectorSize: d.SectorSize, IsSSD: strings.EqualFold(d.Type, "SSD"), SmartHealthy: true,
+					})
+				}
+				if rObj, err := storage.RecommendPool(cands); err == nil {
+					rec = &rObj
+				}
+			}
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"onboarding_complete":  onboarded,
+			"server_name":          profile.ServerName,
+			"timezone":             profile.Timezone,
+			"truenas_connected":    tnSnap.Connected,
+			"pools":                tnSnap.Pools,
+			"unused_disks":         tnSnap.UnusedDisks,
+			"recommended_storage":  rec,
+			"bundles":              wizard.BuiltinBundles(),
+			"selected_bundles":     savedBundles,
+			"vpn_providers":        apps.SupportedVPNProviders(),
+			"vpn_configured":       hasVPN && savedVPN.Endpoint != "",
+			"vpn_summary":          savedVPN.Redacted(),
+			"cloudflare_connected": hasCF && cf.TunnelID != "",
+			"cloudflare_domain":    cf.Domain,
+			"run":                  wizTracker.Snapshot(),
+		})
+	})
+
+	mux.HandleFunc("GET /api/v1/wizard/progress", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"run": wizTracker.Snapshot()})
+	})
+
+	mux.HandleFunc("POST /api/v1/wizard/skip", func(w http.ResponseWriter, r *http.Request) {
+		_ = sqlDB.SetSetting("onboarding_complete", true)
+		taskLog.Record(hostname, "Completed Guided Setup (skipped)", tasks.StatusOK, "Ready")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/v1/wizard/run", func(w http.ResponseWriter, r *http.Request) {
+		var req wizard.PlanRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<19)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+			return
+		}
+		if strings.TrimSpace(req.ServerName) == "" {
+			req.ServerName = hostname
+		}
+		if strings.TrimSpace(req.Timezone) == "" {
+			req.Timezone = "America/Los_Angeles"
+		}
+		if strings.TrimSpace(req.PoolName) == "" {
+			req.PoolName = "tank"
+		}
+
+		steps := []wizard.Step{
+			{ID: "profile", Title: "Save server name & preferences", Status: wizard.StepPending},
+			{ID: "storage", Title: "Set up storage pool, shared folders & Docker", Status: wizard.StepPending},
+			{ID: "vpn", Title: "Configure VPN kill-switch", Status: wizard.StepPending},
+			{ID: "apps", Title: "Install selected apps & stacks", Status: wizard.StepPending},
+			{ID: "ai", Title: "Configure Local AI File Search", Status: wizard.StepPending},
+			{ID: "remote", Title: "Set up Remote Access", Status: wizard.StepPending},
+		}
+		runID := wizTracker.Start(steps)
+		taskLog.Record(hostname, "Started Guided Setup Wizard", tasks.StatusOK, req.ServerName)
+
+		go func() {
+			defer wizTracker.Finish()
+			bg := context.Background()
+
+			// Step 1: Server profile
+			wizTracker.SetStep("profile", wizard.StepRunning, "Saving server preferences...")
+			_ = sqlDB.SetSetting("server_profile", map[string]string{
+				"server_name": req.ServerName,
+				"timezone":    req.Timezone,
+			})
+			wizTracker.SetStep("profile", wizard.StepDone, fmt.Sprintf("%s (%s)", req.ServerName, req.Timezone))
+
+			// Step 2: Storage, Datasets, Default SMB Shares, Docker & Incus
+			c := getTN()
+			activePool := ""
+			if c == nil {
+				wizTracker.SetStep("storage", wizard.StepSkipped, "TrueNAS SCALE not connected yet")
+			} else {
+				wizTracker.SetStep("storage", wizard.StepRunning, "Checking drives & pools...")
+				ctx, cancel := context.WithTimeout(bg, 4*time.Minute)
+				snap := c.FetchSnapshot(ctx)
+				if req.CreatePool && len(req.PoolDisks) > 0 {
+					topo := req.PoolTopology
+					if topo == "" {
+						topo = "MIRROR"
+					}
+					wizTracker.SetStep("storage", wizard.StepRunning, fmt.Sprintf("Creating %s pool '%s' on %d drive(s)...", topo, req.PoolName, len(req.PoolDisks)))
+					if err := c.CreatePool(ctx, req.PoolName, topo, req.PoolDisks, func(j truenas.Job) {
+						wizTracker.SetStep("storage", wizard.StepRunning, fmt.Sprintf("Pool %s: %.0f%% %s", req.PoolName, j.Progress.Percent, j.Progress.Description))
+					}); err != nil {
+						wizTracker.SetStep("storage", wizard.StepError, err.Error())
+					} else {
+						activePool = req.PoolName
+					}
+				} else if len(snap.Pools) > 0 {
+					activePool = snap.Pools[0].Name
+				}
+
+				if activePool == "" {
+					if wizTracker.Snapshot().Steps[1].Status != wizard.StepError {
+						wizTracker.SetStep("storage", wizard.StepSkipped, "No data drives yet — plug in data drives later & re-run Setup Wizard")
+					}
+				} else {
+					wizTracker.SetStep("storage", wizard.StepRunning, "Creating SolarOS folders, SMB shares & initializing Docker/Incus on "+activePool+"...")
+					_, _ = c.BootstrapSolarDatasets(ctx, activePool)
+					_ = c.EnsureDockerPool(ctx, activePool, func(j truenas.Job) {
+						wizTracker.SetStep("storage", wizard.StepRunning, fmt.Sprintf("Initializing Docker: %.0f%%", j.Progress.Percent))
+					})
+					_ = c.EnsureVirtPool(ctx, activePool)
+					_ = c.ControlService(ctx, "cifs", "start")
+					// Create everyday default shared folders if not already present
+					existingShares := map[string]bool{}
+					for _, s := range snap.Shares {
+						existingShares[strings.ToLower(s.Name)] = true
+					}
+					for _, def := range []struct{ name, rel string }{
+						{"Media", "/solar/data"},
+						{"Photos", "/solar/photos"},
+						{"Documents", "/solar/documents"},
+					} {
+						if !existingShares[strings.ToLower(def.name)] {
+							_ = c.CreateSMBShare(ctx, def.name, "/mnt/"+activePool+def.rel, false, false)
+						}
+					}
+					wizTracker.SetStep("storage", wizard.StepDone, fmt.Sprintf("Pool '%s', shared folders, SMB & Docker ready", activePool))
+				}
+				cancel()
+			}
+
+			poolMount := "/mnt/tank"
+			if activePool != "" {
+				poolMount = "/mnt/" + activePool
+			}
+
+			// Step 3: VPN Kill-Switch
+			_ = sqlDB.SetSetting("wizard_selected_bundles", req.Bundles)
+			var activeVPN *apps.WireGuardConfig
+			vpnDisplayName := req.VPNProvider
+			for _, opt := range apps.SupportedVPNProviders() {
+				if strings.EqualFold(opt.ID, req.VPNProvider) || strings.EqualFold(opt.GluetunProvider, req.VPNProvider) {
+					vpnDisplayName = opt.Name
+					break
+				}
+			}
+			switch req.VPNMode {
+			case "wireguard_conf":
+				if strings.TrimSpace(req.VPNWG0Conf) == "" {
+					wizTracker.SetStep("vpn", wizard.StepSkipped, "No wg0.conf pasted yet — you can add your VPN anytime in Apps → VPN")
+				} else {
+					wizTracker.SetStep("vpn", wizard.StepRunning, "Validating & saving WireGuard wg0.conf (0600)...")
+					dest := filepath.Join(filepath.Dir(*dbPath), "gluetun-wg0.conf")
+					if activePool != "" && dirExists(poolMount) {
+						dest = filepath.Join(poolMount, "solar", "appdata", "gluetun", "wg0.conf")
+					}
+					cfg, err := apps.WriteWireGuardConf(dest, req.VPNWG0Conf)
+					if err != nil {
+						wizTracker.SetStep("vpn", wizard.StepError, err.Error())
+					} else {
+						cfg.ProviderName = vpnDisplayName
+						_ = sqlDB.SetSetting("media_vpn_config", cfg.Redacted())
+						activeVPN = &cfg
+						wizTracker.SetStep("vpn", wizard.StepDone, fmt.Sprintf("%s WireGuard armed (%s)", vpnDisplayName, cfg.Endpoint))
+					}
+				}
+			case "openvpn_creds":
+				if strings.TrimSpace(req.VPNUsername) == "" && strings.TrimSpace(req.VPNPassword) == "" {
+					wizTracker.SetStep("vpn", wizard.StepSkipped, "No VPN login entered yet — you can add your VPN anytime in Apps → VPN")
+				} else {
+					wizTracker.SetStep("vpn", wizard.StepRunning, "Saving Gluetun VPN credentials (0600)...")
+					dest := filepath.Join(filepath.Dir(*dbPath), "gluetun-vpn.env")
+					if activePool != "" && dirExists(poolMount) {
+						dest = filepath.Join(poolMount, "solar", "appdata", "gluetun", "vpn.env")
+					}
+					cfg, err := apps.WriteProviderCreds(dest, req.VPNProvider, req.VPNUsername, req.VPNPassword, req.VPNRegion)
+					if err != nil {
+						wizTracker.SetStep("vpn", wizard.StepError, err.Error())
+					} else {
+						_ = sqlDB.SetSetting("media_vpn_config", cfg.Redacted())
+						activeVPN = &cfg
+						wizTracker.SetStep("vpn", wizard.StepDone, fmt.Sprintf("%s kill-switch armed", cfg.ProviderName))
+					}
+				}
+			default:
+				wizTracker.SetStep("vpn", wizard.StepSkipped, "Skipped for now (you can add a VPN anytime in Apps → VPN)")
+			}
+
+			// Step 4: Deploy selected bundles
+			toDeploy := []struct{ kind, id, name string }{}
+			if wizard.HasBundle(req.Bundles, "media") {
+				toDeploy = append(toDeploy,
+					struct{ kind, id, name string }{"media-suite", "solar-media-suite", "solar-media-suite"},
+					struct{ kind, id, name string }{"catalog", "solar-media", "solar-media"},
+				)
+			}
+			if wizard.HasBundle(req.Bundles, "photos") {
+				toDeploy = append(toDeploy, struct{ kind, id, name string }{"catalog", "immich", "immich"})
+			}
+			if wizard.HasBundle(req.Bundles, "privacy") {
+				toDeploy = append(toDeploy,
+					struct{ kind, id, name string }{"catalog", "adguard-home", "adguard-home"},
+					struct{ kind, id, name string }{"catalog", "vaultwarden", "vaultwarden"},
+				)
+			}
+
+			if len(toDeploy) == 0 {
+				wizTracker.SetStep("apps", wizard.StepSkipped, "No app bundles selected")
+			} else if c == nil || activePool == "" {
+				wizTracker.SetStep("apps", wizard.StepSkipped, fmt.Sprintf("Saved %d bundle choice(s) — will install once a data pool is created", len(toDeploy)))
+			} else {
+				catList, _ := apps.LoadCatalogDirectory(*catalogDir)
+				deployed := 0
+				var deployErrs []string
+				for _, item := range toDeploy {
+					wizTracker.SetStep("apps", wizard.StepRunning, fmt.Sprintf("Deploying %s...", item.name))
+					var yamlStr string
+					var err error
+					if item.kind == "media-suite" {
+						yamlStr, err = apps.RenderMediaSuiteComposeWithVPN(*mediaTemplate, poolMount, req.Timezone, activeVPN)
+					} else {
+						for i := range catList {
+							if catList[i].ID == item.id {
+								yamlStr = apps.RenderAppCompose(catList[i], poolMount, req.Timezone)
+								break
+							}
+						}
+						if yamlStr == "" {
+							err = fmt.Errorf("catalog blueprint %s not found", item.id)
+						}
+					}
+					if err != nil {
+						deployErrs = append(deployErrs, item.name+": "+err.Error())
+						continue
+					}
+					ctx, cancel := context.WithTimeout(bg, 5*time.Minute)
+					err = c.DeployComposeApp(ctx, item.name, yamlStr, func(j truenas.Job) {
+						wizTracker.SetStep("apps", wizard.StepRunning, fmt.Sprintf("Deploying %s (%.0f%% %s)", item.name, j.Progress.Percent, j.Progress.Description))
+					})
+					cancel()
+					if err != nil {
+						deployErrs = append(deployErrs, item.name+": "+err.Error())
+					} else {
+						deployed++
+					}
+				}
+				if len(deployErrs) > 0 {
+					wizTracker.SetStep("apps", wizard.StepError, fmt.Sprintf("Deployed %d/%d (%s)", deployed, len(toDeploy), strings.Join(deployErrs, "; ")))
+				} else {
+					wizTracker.SetStep("apps", wizard.StepDone, fmt.Sprintf("Deployed %d app stack(s) to %s", deployed, activePool))
+				}
+			}
+
+			// Step 5: Local AI File Search
+			if !wizard.HasBundle(req.Bundles, "ai-search") {
+				wizTracker.SetStep("ai", wizard.StepSkipped, "Not selected")
+			} else if activePool == "" {
+				wizTracker.SetStep("ai", wizard.StepSkipped, "Local AI indexer ready — folders will auto-index once a data pool is created")
+			} else {
+				wizTracker.SetStep("ai", wizard.StepRunning, "Registering Documents & Photos folders with Local AI Search...")
+				added := 0
+				for _, folder := range []struct{ id, rel string }{
+					{"documents", "/solar/documents"},
+					{"photos", "/solar/photos"},
+				} {
+					p := poolMount + folder.rel
+					if !dirExists(p) {
+						continue
+					}
+					body, _ := json.Marshal(map[string]string{"share_id": folder.id, "root_path": p})
+					reqAI, _ := http.NewRequestWithContext(bg, http.MethodPost, strings.TrimRight(*aiURL, "/")+"/api/v1/ai/shares", bytes.NewReader(body))
+					reqAI.Header.Set("Content-Type", "application/json")
+					if resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(reqAI); err == nil {
+						_ = resp.Body.Close()
+						if resp.StatusCode < 300 {
+							added++
+						}
+					}
+				}
+				wizTracker.SetStep("ai", wizard.StepDone, fmt.Sprintf("Indexed %d folder(s) locally", added))
+			}
+
+			// Step 6: Remote Access (Auto-Discover Cloudflare Account/Zone ID from domain + token!)
+			if req.RemoteMode != "cloudflare" || strings.TrimSpace(req.CFDomain) == "" || strings.TrimSpace(req.CFAPIToken) == "" {
+				wizTracker.SetStep("remote", wizard.StepSkipped, "Home network (LAN) only — you can connect a domain anytime in Remote Access")
+			} else {
+				wizTracker.SetStep("remote", wizard.StepRunning, "Looking up Cloudflare domain "+req.CFDomain+"...")
+				cfClient := ingress.NewCloudflareClient(req.CFAPIToken)
+				ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+				accID, zoneID, err := cfClient.DiscoverZoneAndAccount(ctx, req.CFDomain)
+				if err != nil {
+					wizTracker.SetStep("remote", wizard.StepError, err.Error())
+				} else {
+					wizTracker.SetStep("remote", wizard.StepRunning, "Provisioning encrypted Cloudflare Tunnel...")
+					slug := strings.Map(func(r rune) rune {
+						if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+							return r
+						}
+						if r >= 'A' && r <= 'Z' {
+							return r + ('a' - 'A')
+						}
+						return '-'
+					}, req.ServerName)
+					slug = strings.Trim(slug, "-")
+					if slug == "" {
+						slug = "hub"
+					}
+					tun, err := cfClient.CreateManagedTunnel(ctx, accID, "solaros-"+slug)
+					if err != nil {
+						wizTracker.SetStep("remote", wizard.StepError, err.Error())
+					} else {
+						saved := cfSavedConfig{
+							AccountID: accID, ZoneID: zoneID, Domain: req.CFDomain,
+							APIToken: req.CFAPIToken, TunnelID: tun.ID, TunnelName: tun.Name, TunnelToken: tun.Token,
+						}
+						_ = sqlDB.SetSetting("cloudflare_config", saved)
+						if c != nil && activePool != "" {
+							_ = c.DeployComposeApp(ctx, "solar-cloudflared", apps.RenderCloudflaredCompose(tun.Token))
+						}
+						wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel ready for %s", req.CFDomain))
+					}
+				}
+				cancel()
+			}
+
+			_ = sqlDB.SetSetting("onboarding_complete", true)
+			taskLog.Record(hostname, "Guided Setup Wizard finished", tasks.StatusOK, req.ServerName)
+		}()
+
+		writeJSON(w, http.StatusAccepted, map[string]any{"run_id": runID, "run": wizTracker.Snapshot()})
 	})
 
 	// --- Local AI NAS Indexer Proxy (All Endpoints Live!) ---

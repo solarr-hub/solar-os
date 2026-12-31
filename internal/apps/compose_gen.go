@@ -102,6 +102,12 @@ func RenderGameCompose(g arcade.GameBlueprint, serverName, poolMount string, ram
 // RenderMediaSuiteCompose loads catalog/stacks/media-suite/docker-compose.yml and interpolates
 // the target TrueNAS pool paths so it deploys cleanly as a single TrueNAS SCALE Custom App.
 func RenderMediaSuiteCompose(templatePath, poolMount, tz string) (string, error) {
+	return RenderMediaSuiteComposeWithVPN(templatePath, poolMount, tz, nil)
+}
+
+// RenderMediaSuiteComposeWithVPN renders the Full Media Stack with either custom WireGuard wg0.conf
+// or native Gluetun provider credentials (e.g. PIA / NordVPN / Surfshark).
+func RenderMediaSuiteComposeWithVPN(templatePath, poolMount, tz string, vpn *WireGuardConfig) (string, error) {
 	raw, err := os.ReadFile(templatePath)
 	if err != nil {
 		return "", err
@@ -113,17 +119,50 @@ func RenderMediaSuiteCompose(templatePath, poolMount, tz string) (string, error)
 		tz = "America/Los_Angeles"
 	}
 	mount := strings.TrimRight(poolMount, "/")
+	provider := "custom"
+	vpnType := "wireguard"
+	wgPath := mount + "/solar/appdata/gluetun/wg0.conf"
+
+	if vpn != nil {
+		if vpn.GluetunProvider != "" {
+			provider = vpn.GluetunProvider
+		}
+		if vpn.Mode == "openvpn_creds" {
+			vpnType = "openvpn"
+		}
+		if vpn.SavedPath != "" && vpn.Mode != "openvpn_creds" {
+			wgPath = vpn.SavedPath
+		}
+	}
+
 	replacer := strings.NewReplacer(
 		"${PUID}", "1000",
 		"${PGID}", "1000",
 		"${TZ}", tz,
 		"${SOLAR_DATA_ROOT}", mount+"/solar/data",
 		"${SOLAR_APPDATA_ROOT}", mount+"/solar/appdata",
-		"${VPN_SERVICE_PROVIDER}", "custom",
-		"${VPN_TYPE}", "wireguard",
-		"${WIREGUARD_CONF_PATH}", mount+"/solar/appdata/gluetun/wg0.conf",
+		"${VPN_SERVICE_PROVIDER}", provider,
+		"${VPN_TYPE}", vpnType,
+		"${WIREGUARD_CONF_PATH}", wgPath,
 	)
-	return replacer.Replace(string(raw)), nil
+	rendered := replacer.Replace(string(raw))
+
+	// When using provider credentials (OpenVPN) instead of a wg0.conf file, inject env_file cleanly into gluetun.
+	if vpn != nil && vpn.Mode == "openvpn_creds" && vpn.SavedPath != "" {
+		rendered = strings.Replace(
+			rendered,
+			"      - "+wgPath+":/gluetun/wireguard/wg0.conf:ro\n",
+			"",
+			1,
+		)
+		rendered = strings.Replace(
+			rendered,
+			"      - VPN_TYPE=openvpn\n",
+			fmt.Sprintf("      - VPN_TYPE=openvpn\n    env_file:\n      - %s\n", vpn.SavedPath),
+			1,
+		)
+	}
+	return rendered, nil
 }
 
 // RenderCloudflaredCompose builds a minimal cloudflared connector container for 1-click deployment on TrueNAS SCALE.

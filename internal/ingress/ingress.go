@@ -70,6 +70,36 @@ func NewCloudflareClient(apiToken string) *CloudflareClient {
 	}
 }
 
+// DiscoverZoneAndAccount looks up a domain's Cloudflare Zone ID and Account ID automatically from a single API token,
+// so everyday users only ever enter their domain name + API token.
+func (c *CloudflareClient) DiscoverZoneAndAccount(ctx context.Context, domain string) (accountID, zoneID string, err error) {
+	d := strings.TrimSpace(strings.ToLower(domain))
+	if d == "" {
+		return "", "", errors.New("domain is required")
+	}
+	var resp struct {
+		Success bool `json:"success"`
+		Result  []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Account struct {
+				ID string `json:"id"`
+			} `json:"account"`
+		} `json:"result"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/zones?name="+d, nil, &resp); err != nil {
+		return "", "", err
+	}
+	if len(resp.Result) == 0 {
+		return "", "", fmt.Errorf("domain %q was not found in this Cloudflare account", d)
+	}
+	z := resp.Result[0]
+	if z.ID == "" || z.Account.ID == "" {
+		return "", "", fmt.Errorf("cloudflare returned incomplete zone/account metadata for %q", d)
+	}
+	return z.Account.ID, z.ID, nil
+}
+
 // CreateManagedTunnel provisions a remotely-managed Cloudflare Tunnel and returns its connector token.
 func (c *CloudflareClient) CreateManagedTunnel(ctx context.Context, accountID, tunnelName string) (TunnelInfo, error) {
 	secret := make([]byte, 32)

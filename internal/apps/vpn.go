@@ -13,28 +13,152 @@ import (
 	"time"
 )
 
-// WireGuardConfig represents a validated user-provided WireGuard wg0.conf for Gluetun VPN kill-switch.
-type WireGuardConfig struct {
-	PrivateKey   string `json:"private_key,omitempty"`
-	Address      string `json:"address"`
-	DNS          string `json:"dns,omitempty"`
-	PublicKey    string `json:"public_key"`
-	PresharedKey string `json:"preshared_key,omitempty"`
-	Endpoint     string `json:"endpoint"`
-	EndpointIP   string `json:"endpoint_ip"`
-	EndpointPort string `json:"endpoint_port"`
-	AllowedIPs   string `json:"allowed_ips,omitempty"`
-	ProviderName string `json:"provider_name,omitempty"`
-	SavedPath    string `json:"saved_path,omitempty"`
-	UpdatedAt    string `json:"updated_at,omitempty"`
+// VPNProviderOption describes a guided VPN provider choice for the SolarOS Setup Wizard.
+type VPNProviderOption struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	GluetunProvider string `json:"gluetun_provider"`
+	Recommended     bool   `json:"recommended,omitempty"`
+	Badge           string `json:"badge,omitempty"`
+	SupportsWGConf  bool   `json:"supports_wg_conf"`
+	SupportsCreds   bool   `json:"supports_creds"`
+	HelpURL         string `json:"help_url"`
+	SetupHint       string `json:"setup_hint"`
 }
 
-// Redacted returns a safe summary of the WireGuard config without exposing private or preshared keys.
+// SupportedVPNProviders returns the curated, everyday-friendly VPN roster for Gluetun kill-switch setup.
+func SupportedVPNProviders() []VPNProviderOption {
+	return []VPNProviderOption{
+		{
+			ID: "mullvad", Name: "Mullvad VPN", GluetunProvider: "mullvad", Recommended: true, Badge: "Recommended",
+			SupportsWGConf: true, SupportsCreds: false,
+			HelpURL:   "https://mullvad.net/account/wireguard-config",
+			SetupHint: "Sign in to Mullvad → WireGuard Configuration → Linux → Download file, then drop wg0.conf below.",
+		},
+		{
+			ID: "protonvpn", Name: "Proton VPN", GluetunProvider: "protonvpn", Badge: "Port Forwarding",
+			SupportsWGConf: true, SupportsCreds: false,
+			HelpURL:   "https://account.proton.me/u/0/vpn/WireGuard",
+			SetupHint: "Proton Account → Downloads → WireGuard configuration → select Router/Linux & enable NAT-PMP, then upload the .conf file.",
+		},
+		{
+			ID: "airvpn", Name: "AirVPN", GluetunProvider: "airvpn", Badge: "Port Forwarding",
+			SupportsWGConf: true, SupportsCreds: false,
+			HelpURL:   "https://airvpn.org/generator/",
+			SetupHint: "AirVPN Config Generator → Linux → WireGuard → Generate & drop the .conf file below.",
+		},
+		{
+			ID: "pia", Name: "Private Internet Access (PIA)", GluetunProvider: "private internet access", Badge: "Easy Login",
+			SupportsWGConf: false, SupportsCreds: true,
+			HelpURL:   "https://www.privateinternetaccess.com/pages/client-control-panel",
+			SetupHint: "Enter your PIA username (pXXXXXXX), password, and preferred server region — SolarOS wires Gluetun automatically.",
+		},
+		{
+			ID: "surfshark", Name: "Surfshark", GluetunProvider: "surfshark",
+			SupportsWGConf: true, SupportsCreds: true,
+			HelpURL:   "https://my.surfshark.com/vpn/manual-setup/main/wireguard",
+			SetupHint: "Surfshark → Manual Setup → WireGuard → download a .conf file, or enter manual OpenVPN credentials.",
+		},
+		{
+			ID: "windscribe", Name: "Windscribe", GluetunProvider: "windscribe",
+			SupportsWGConf: true, SupportsCreds: true,
+			HelpURL:   "https://windscribe.com/getconfig/wireguard",
+			SetupHint: "Windscribe → Config Generator → WireGuard → Download .conf and drop it below.",
+		},
+		{
+			ID: "nordvpn", Name: "NordVPN", GluetunProvider: "nordvpn",
+			SupportsWGConf: false, SupportsCreds: true,
+			HelpURL:   "https://my.nordaccount.com/dashboard/nordvpn/manual-configuration/",
+			SetupHint: "Nord Account → Manual Setup → copy your Service Credentials username & password.",
+		},
+		{
+			ID: "custom", Name: "Other / Custom WireGuard", GluetunProvider: "custom",
+			SupportsWGConf: true, SupportsCreds: false,
+			HelpURL:   "",
+			SetupHint: "Paste or drop any standard WireGuard wg0.conf file from your VPN provider.",
+		},
+	}
+}
+
+// WireGuardConfig represents a validated user-provided VPN configuration (WireGuard or Gluetun provider credentials).
+type WireGuardConfig struct {
+	Mode            string `json:"mode,omitempty"` // wireguard_conf | openvpn_creds
+	GluetunProvider string `json:"gluetun_provider,omitempty"`
+	PrivateKey      string `json:"private_key,omitempty"`
+	Address         string `json:"address"`
+	DNS             string `json:"dns,omitempty"`
+	PublicKey       string `json:"public_key"`
+	PresharedKey    string `json:"preshared_key,omitempty"`
+	Endpoint        string `json:"endpoint"`
+	EndpointIP      string `json:"endpoint_ip"`
+	EndpointPort    string `json:"endpoint_port"`
+	AllowedIPs      string `json:"allowed_ips,omitempty"`
+	Username        string `json:"username,omitempty"`
+	Password        string `json:"password,omitempty"`
+	ServerRegion    string `json:"server_region,omitempty"`
+	ProviderName    string `json:"provider_name,omitempty"`
+	SavedPath       string `json:"saved_path,omitempty"`
+	UpdatedAt       string `json:"updated_at,omitempty"`
+}
+
+// Redacted returns a safe summary of the VPN config without exposing private keys or passwords.
 func (w WireGuardConfig) Redacted() WireGuardConfig {
 	cp := w
 	cp.PrivateKey = ""
 	cp.PresharedKey = ""
+	cp.Password = ""
 	return cp
+}
+
+// WriteProviderCreds saves OpenVPN provider credentials (e.g. PIA / NordVPN) securely as a 0600 env file for Gluetun.
+func WriteProviderCreds(destPath, providerID, username, password, region string) (WireGuardConfig, error) {
+	u := strings.TrimSpace(username)
+	p := strings.TrimSpace(password)
+	if u == "" || p == "" {
+		return WireGuardConfig{}, errors.New("VPN username and password are required")
+	}
+	gluetunName := strings.TrimSpace(providerID)
+	displayName := gluetunName
+	for _, opt := range SupportedVPNProviders() {
+		if strings.EqualFold(opt.ID, providerID) || strings.EqualFold(opt.GluetunProvider, providerID) {
+			gluetunName = opt.GluetunProvider
+			displayName = opt.Name
+			break
+		}
+	}
+	if gluetunName == "" {
+		return WireGuardConfig{}, errors.New("VPN provider is required")
+	}
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
+		return WireGuardConfig{}, err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "VPN_SERVICE_PROVIDER=%s\n", gluetunName)
+	b.WriteString("VPN_TYPE=openvpn\n")
+	fmt.Fprintf(&b, "OPENVPN_USER=%s\n", u)
+	fmt.Fprintf(&b, "OPENVPN_PASSWORD=%s\n", p)
+	if r := strings.TrimSpace(region); r != "" {
+		fmt.Fprintf(&b, "SERVER_COUNTRIES=%s\n", r)
+	}
+	tmp := destPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+		return WireGuardConfig{}, err
+	}
+	if err := os.Rename(tmp, destPath); err != nil {
+		_ = os.Remove(tmp)
+		return WireGuardConfig{}, err
+	}
+	return WireGuardConfig{
+		Mode:            "openvpn_creds",
+		GluetunProvider: gluetunName,
+		ProviderName:    displayName,
+		Username:        u,
+		Password:        p,
+		ServerRegion:    strings.TrimSpace(region),
+		Endpoint:        displayName + " (OpenVPN)",
+		SavedPath:       destPath,
+		UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
+	}, nil
 }
 
 // ParseWireGuardConf parses and strictly validates a standard WireGuard wg0.conf file.
