@@ -34,8 +34,12 @@ func RenderAppCompose(m AppManifest, poolMount, tz string) string {
 		fmt.Fprintf(&b, "      - %s=%s\n", k, v)
 	}
 	if m.Port > 0 {
+		cPort := m.ContainerPort
+		if cPort <= 0 {
+			cPort = m.Port
+		}
 		b.WriteString("    ports:\n")
-		fmt.Fprintf(&b, "      - \"%d:%d\"\n", m.Port, m.Port)
+		fmt.Fprintf(&b, "      - \"%d:%d\"\n", m.Port, cPort)
 	}
 	b.WriteString("    volumes:\n")
 	fmt.Fprintf(&b, "      - %s/solar/appdata/%s:/config\n", mount, sanitizeServiceName(m.ID))
@@ -77,8 +81,9 @@ func RenderImmichCompose(poolMount, tz string) string {
       - DB_PASSWORD=solar_immich_local_db
       - DB_DATABASE_NAME=immich
       - REDIS_HOSTNAME=immich-redis
+      - IMMICH_MEDIA_LOCATION=/data
     volumes:
-      - %s/solar/photos:/usr/src/app/upload
+      - %s/solar/photos:/data
     depends_on:
       - immich-redis
       - immich-postgres
@@ -99,7 +104,7 @@ func RenderImmichCompose(poolMount, tz string) string {
 
   immich-postgres:
     container_name: solar-immich-postgres
-    image: ghcr.io/immich-app/postgres:14-vectorchord0.3.0-pgvectors0.2.0
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
     restart: unless-stopped
     environment:
       - POSTGRES_PASSWORD=solar_immich_local_db

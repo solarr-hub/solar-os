@@ -243,7 +243,7 @@ func main() {
 
 	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.8.1"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.8.2"})
 	})
 
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
@@ -1949,26 +1949,29 @@ func main() {
 			}
 
 			// Step 6: Remote Access (Auto-Discover Cloudflare Account/Zone ID or carry over existing tunnel!)
-			deploySavedCloudflared := func(saved cfSavedConfig) {
+			deploySavedCloudflared := func(saved cfSavedConfig) error {
 				if c == nil || activePool == "" || saved.TunnelToken == "" {
-					return
+					return nil
 				}
-				ctxD, cancelD := context.WithTimeout(bg, 3*time.Minute)
+				ctxD, cancelD := context.WithTimeout(bg, 4*time.Minute)
 				defer cancelD()
 				for _, a := range c.FetchSnapshot(ctxD).Apps {
 					if strings.EqualFold(a.Name, "solar-cloudflared") {
-						return
+						return nil
 					}
 				}
 				wizTracker.SetStep("remote", wizard.StepRunning, "Starting Cloudflare Tunnel container for "+saved.Domain+"...")
-				_ = c.DeployComposeApp(ctxD, "solar-cloudflared", apps.RenderCloudflaredCompose(saved.TunnelToken))
+				return c.DeployComposeApp(ctxD, "solar-cloudflared", apps.RenderCloudflaredCompose(saved.TunnelToken))
 			}
 
 			if req.RemoteMode == "keep" || (req.RemoteMode == "cloudflare" && strings.TrimSpace(req.CFAPIToken) == "") {
 				var existingCF cfSavedConfig
 				if ok, _ := sqlDB.GetSetting("cloudflare_config", &existingCF); ok && existingCF.TunnelID != "" {
-					deploySavedCloudflared(existingCF)
-					wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel live for %s", existingCF.Domain))
+					if err := deploySavedCloudflared(existingCF); err != nil {
+						wizTracker.SetStep("remote", wizard.StepError, "Tunnel saved but container failed to start: "+err.Error())
+					} else {
+						wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel live for %s", existingCF.Domain))
+					}
 				} else {
 					wizTracker.SetStep("remote", wizard.StepSkipped, "Home network (LAN) only — you can connect a domain anytime in Remote Access")
 				}
@@ -1976,8 +1979,11 @@ func main() {
 				var existingCF cfSavedConfig
 				if req.RemoteMode != "lan-only" {
 					if ok, _ := sqlDB.GetSetting("cloudflare_config", &existingCF); ok && existingCF.TunnelID != "" {
-						deploySavedCloudflared(existingCF)
-						wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel live for %s", existingCF.Domain))
+						if err := deploySavedCloudflared(existingCF); err != nil {
+							wizTracker.SetStep("remote", wizard.StepError, "Tunnel saved but container failed to start: "+err.Error())
+						} else {
+							wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel live for %s", existingCF.Domain))
+						}
 					} else {
 						wizTracker.SetStep("remote", wizard.StepSkipped, "Home network (LAN) only — you can connect a domain anytime in Remote Access")
 					}
@@ -1987,7 +1993,7 @@ func main() {
 			} else {
 				wizTracker.SetStep("remote", wizard.StepRunning, "Looking up Cloudflare domain "+req.CFDomain+"...")
 				cfClient := ingress.NewCloudflareClient(req.CFAPIToken)
-				ctx, cancel := context.WithTimeout(bg, 3*time.Minute)
+				ctx, cancel := context.WithTimeout(bg, 4*time.Minute)
 				accID, zoneID, err := cfClient.DiscoverZoneAndAccount(ctx, req.CFDomain)
 				if err != nil {
 					wizTracker.SetStep("remote", wizard.StepError, err.Error())
@@ -2015,8 +2021,11 @@ func main() {
 							APIToken: req.CFAPIToken, TunnelID: tun.ID, TunnelName: tun.Name, TunnelToken: tun.Token,
 						}
 						_ = sqlDB.SetSetting("cloudflare_config", saved)
-						deploySavedCloudflared(saved)
-						wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel ready for %s", req.CFDomain))
+						if err := deploySavedCloudflared(saved); err != nil {
+							wizTracker.SetStep("remote", wizard.StepError, "Tunnel created but container failed to start: "+err.Error())
+						} else {
+							wizTracker.SetStep("remote", wizard.StepDone, fmt.Sprintf("Cloudflare Tunnel ready for %s", req.CFDomain))
+						}
 					}
 				}
 				cancel()

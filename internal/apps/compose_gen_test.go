@@ -12,8 +12,15 @@ func TestComposeGenerators(t *testing.T) {
 	immichYaml := RenderAppCompose(AppManifest{
 		ID: "immich", Name: "Immich", Category: "photos", Image: "ghcr.io/immich-app/immich-server:release", Port: 2283, GPUPassthrough: "auto",
 	}, "/mnt/tank", "America/Los_Angeles")
-	if !strings.Contains(immichYaml, "immich-postgres") || !strings.Contains(immichYaml, "immich-redis") || !strings.Contains(immichYaml, "/mnt/tank/solar/photos:/usr/src/app/upload") {
+	if !strings.Contains(immichYaml, "vectorchord0.4.3") || !strings.Contains(immichYaml, "immich-redis") || !strings.Contains(immichYaml, "/mnt/tank/solar/photos:/data") {
 		t.Fatalf("unexpected immich multi-service compose:\n%s", immichYaml)
+	}
+
+	mediaClientYaml := RenderAppCompose(AppManifest{
+		ID: "solar-media", Name: "Solar Media", Category: "media", Image: "ghcr.io/solarr-hub/solar-media:latest", Port: 8097, ContainerPort: 80,
+	}, "/mnt/tank", "America/Los_Angeles")
+	if !strings.Contains(mediaClientYaml, `"8097:80"`) {
+		t.Fatalf("expected host:container port map 8097:80:\n%s", mediaClientYaml)
 	}
 
 	vaultYaml := RenderAppCompose(AppManifest{

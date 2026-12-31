@@ -20,6 +20,7 @@ type AppManifest struct {
 	Description         string            `yaml:"description" json:"description"`
 	Image               string            `yaml:"image,omitempty" json:"image,omitempty"`
 	Port                int               `yaml:"port,omitempty" json:"port,omitempty"`
+	ContainerPort       int               `yaml:"container_port,omitempty" json:"container_port,omitempty"`
 	PreferredNodeRole   string            `yaml:"preferred_node_role,omitempty" json:"preferred_node_role,omitempty"`
 	MLOffloadRole       string            `yaml:"ml_offload_role,omitempty" json:"ml_offload_role,omitempty"`
 	ExposePublicDefault bool              `yaml:"expose_public_default" json:"expose_public_default"`
