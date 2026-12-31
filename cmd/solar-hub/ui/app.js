@@ -122,7 +122,7 @@ const VIEW_LABELS = {
 
 function switchView(viewName, crumbTitle) {
   state.view = viewName;
-  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === viewName));
+  document.querySelectorAll('.nav-item, #mobileDock button').forEach(b => b.classList.toggle('active', b.dataset.view === viewName));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + viewName));
   const label = crumbTitle || VIEW_LABELS[viewName] || (viewName.charAt(0).toUpperCase() + viewName.slice(1));
   document.getElementById('breadcrumb').innerHTML = `<strong>${label}</strong>`;
@@ -134,20 +134,143 @@ function closeModals() {
   document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
   const dr = document.getElementById('activityDrawer');
   if (dr) dr.classList.remove('open');
+  const cp = document.getElementById('cmdPalette');
+  if (cp) cp.classList.remove('open');
 }
+
+// Theme (Light/Dark) & Accent Color Persistence
+function applyThemePrefs() {
+  const theme = localStorage.getItem('solar_theme') || 'dark';
+  const accent = localStorage.getItem('solar_accent') || 'amber';
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.setAttribute('data-accent', accent);
+  const tBtn = document.getElementById('themeToggleBtn');
+  if (tBtn) tBtn.innerHTML = theme === 'light' ? '&#9728;' : '&#9790;';
+  document.querySelectorAll('.accent-dot').forEach(d => d.classList.toggle('active', d.dataset.accent === accent));
+}
+applyThemePrefs();
+document.getElementById('themeToggleBtn').addEventListener('click', () => {
+  const cur = localStorage.getItem('solar_theme') || 'dark';
+  const next = cur === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('solar_theme', next);
+  applyThemePrefs();
+  if (state.auth && state.auth.authenticated) {
+    renderTrueNASViews();
+    renderCatalog();
+    renderIngressAndBackups();
+    renderHome();
+  }
+  toast(`Switched to ${next} mode`, 'ok');
+});
+document.querySelectorAll('.accent-dot').forEach(btn => btn.addEventListener('click', () => {
+  localStorage.setItem('solar_accent', btn.dataset.accent);
+  applyThemePrefs();
+}));
+
+// Raycast-Style Command Palette (Ctrl+K)
+let cmdSelectedIdx = 0;
+let cmdItems = [];
+function openCommandPalette() {
+  const cp = document.getElementById('cmdPalette');
+  cp.classList.add('open');
+  const inp = document.getElementById('cmdInput');
+  inp.value = '';
+  cmdSelectedIdx = 0;
+  renderCommandPalette('');
+  setTimeout(() => inp.focus(), 20);
+}
+function buildCommandList(q) {
+  const host = location.hostname || '127.0.0.1';
+  const installed = new Set(((state.truenas || {}).apps || []).map(a => (a.name || '').toLowerCase()));
+  const all = [];
+  const addApp = (slug, name, port, desc) => all.push({ group: 'Open App', icon: slug, label: name, sub: desc, run: () => window.open(`http://${host}:${port}`, '_blank', 'noopener') });
+  if (installed.has('solar-media')) addApp('solar-media', 'Solar Media', 8097, 'Watch movies & TV');
+  if (installed.has('immich')) addApp('immich', 'Immich Photos', 2283, 'Private photo backup');
+  if (installed.has('solar-media-suite')) {
+    addApp('seerr', 'Seerr', 5055, 'Request movies & TV');
+    addApp('jellyfin', 'Jellyfin', 8096, 'Media server');
+    addApp('pinchflat', 'Pinchflat', 8945, 'YouTube archiver');
+    addApp('qui', 'Qui Downloads', 7476, 'VPN downloads');
+    addApp('prowlarr', 'Prowlarr', 9696, 'Indexers');
+    addApp('radarr', 'Radarr', 7878, 'Movies automation');
+    addApp('sonarr', 'Sonarr', 8989, 'TV automation');
+  }
+  if (installed.has('solar-home-life')) {
+    addApp('home-assistant', 'Home Assistant', 8123, 'Smart home hub');
+    addApp('mealie', 'Mealie', 9925, 'Recipes & meal planner');
+    addApp('uptime-kuma', 'Uptime Kuma', 3001, 'Service monitoring');
+  }
+  if (installed.has('solar-ai-chat')) addApp('open-webui', 'Open WebUI', 3000, 'Private AI chat');
+  if (installed.has('solar-privacy')) {
+    addApp('adguard-home', 'AdGuard Home', 3080, 'Ad blocker');
+    addApp('vaultwarden', 'Vaultwarden', 8222, 'Password vault');
+  }
+  for (const [v, lbl] of Object.entries(VIEW_LABELS)) {
+    all.push({ group: 'Navigate', label: lbl, sub: 'Open view', run: () => switchView(v) });
+  }
+  all.push(
+    { group: 'Actions', label: 'Open Setup Wizard', sub: 'Guided 6-step server setup', run: () => openGuidedWizard() },
+    { group: 'Actions', label: 'Run 20-Point Diagnostics', sub: 'Check drives, VPN, ZFS & memory', run: () => { switchView('health'); document.getElementById('runHealthBtn').click(); } },
+    { group: 'Actions', label: 'Take ZFS Snapshot', sub: 'Instant zero-copy backup', run: () => openSnapModal() },
+    { group: 'Actions', label: 'Add Gaming / AI PC', sub: 'Pair another computer to cluster', run: () => document.getElementById('openJoinBtn').click() },
+    { group: 'Actions', label: 'Toggle Light / Dark Mode', sub: 'Switch appearance theme', run: () => document.getElementById('themeToggleBtn').click() }
+  );
+  const ql = (q || '').trim().toLowerCase();
+  const filtered = ql ? all.filter(it => it.label.toLowerCase().includes(ql) || it.sub.toLowerCase().includes(ql) || it.group.toLowerCase().includes(ql)) : all.slice(0, 14);
+  if (ql) {
+    filtered.push({ group: 'Local AI File Search', label: `Search your files for "${q.trim()}"`, sub: 'Private semantic search across Documents & Photos', run: () => { switchView('ai'); document.getElementById('aiQueryInput').value = q.trim(); runAISearch(); } });
+  }
+  return filtered;
+}
+function renderCommandPalette(q) {
+  cmdItems = buildCommandList(q);
+  if (cmdSelectedIdx >= cmdItems.length) cmdSelectedIdx = 0;
+  let html = '', lastGroup = '';
+  cmdItems.forEach((it, i) => {
+    if (it.group !== lastGroup) { html += `<div class="cmd-group">${it.group}</div>`; lastGroup = it.group; }
+    const ico = it.icon ? `<div class="mini-ico">${iconMarkup(it.icon, it.label)}</div>` : '';
+    html += `<button type="button" class="cmd-item ${i===cmdSelectedIdx?'active':''}" data-cmd-idx="${i}"><div style="display:flex;align-items:center;gap:10px;">${ico}<div><strong>${it.label}</strong><div style="font-size:11.5px;color:var(--muted);">${it.sub}</div></div></div><span style="font-size:11px;color:var(--dim);">&crarr;</span></button>`;
+  });
+  document.getElementById('cmdList').innerHTML = html;
+  document.querySelectorAll('[data-cmd-idx]').forEach(b => b.onclick = () => {
+    const idx = parseInt(b.dataset.cmdIdx, 10);
+    closeModals();
+    if (cmdItems[idx]) cmdItems[idx].run();
+  });
+}
+document.getElementById('globalSearch').addEventListener('click', openCommandPalette);
+document.getElementById('cmdPalette').addEventListener('click', e => { if (e.target.id === 'cmdPalette') closeModals(); });
+document.getElementById('cmdInput').addEventListener('input', e => { cmdSelectedIdx = 0; renderCommandPalette(e.target.value); });
+document.getElementById('cmdInput').addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); cmdSelectedIdx = (cmdSelectedIdx + 1) % Math.max(1, cmdItems.length); renderCommandPalette(e.target.value); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); cmdSelectedIdx = (cmdSelectedIdx - 1 + Math.max(1, cmdItems.length)) % Math.max(1, cmdItems.length); renderCommandPalette(e.target.value); }
+  else if (e.key === 'Enter' && cmdItems[cmdSelectedIdx]) { e.preventDefault(); const fn = cmdItems[cmdSelectedIdx].run; closeModals(); fn(); }
+});
+
+document.getElementById('renameServerBtn').addEventListener('click', async () => {
+  const cur = (state.auth && state.auth.server_name) || 'Home Server';
+  const next = prompt('Rename your server:', cur);
+  if (!next || !next.trim()) return;
+  const r = await apiAction('/api/v1/profile', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ server_name: next.trim() }) }, `Server renamed to "${next.trim()}"`);
+  if (r.ok) {
+    state.auth.server_name = next.trim();
+    renderTrueNASViews();
+    renderHome();
+  }
+});
 
 document.getElementById('brandHomeBtn').addEventListener('click', () => switchView('summary'));
 document.getElementById('openActivityBtn').addEventListener('click', () => document.getElementById('activityDrawer').classList.add('open'));
 document.getElementById('liveJobBar').addEventListener('click', () => document.getElementById('activityDrawer').classList.add('open'));
 document.getElementById('closeActivityBtn').addEventListener('click', () => document.getElementById('activityDrawer').classList.remove('open'));
 document.getElementById('activityDrawer').addEventListener('click', e => { if (e.target.id === 'activityDrawer') e.target.classList.remove('open'); });
-document.querySelectorAll('.nav-item').forEach(b => b.addEventListener('click', () => switchView(b.dataset.view)));
+document.querySelectorAll('.nav-item, #mobileDock button').forEach(b => b.addEventListener('click', () => switchView(b.dataset.view)));
 document.querySelectorAll('[data-jump]').forEach(b => b.addEventListener('click', () => switchView(b.dataset.jump)));
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeModals));
 document.querySelectorAll('.modal-backdrop').forEach(m => m.addEventListener('click', e => { if (e.target === m) closeModals(); }));
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeModals();
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); document.getElementById('globalSearch').focus(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); }
 });
 
 function renderAreaChart(svgId, seriesList, maxY, ySuffix) {
@@ -217,19 +340,23 @@ function renderClusterAndTree() {
   }).join('');
 
   const tn = state.truenas;
-  let tree = `<div class="tree-row selected" onclick="switchView('summary','Datacenter')"><span class="dot ok"></span><span>Datacenter</span><span class="tree-metric">${nodes.length}</span></div><div class="tree-children">`;
+  const srvLabel = (state.auth && state.auth.server_name && state.auth.server_name !== 'truenas')
+    ? state.auth.server_name
+    : 'Home Server';
+  let tree = `<div class="tree-row selected" onclick="switchView('summary','Datacenter')"><span class="dot ok"></span><span>Cluster</span><span class="tree-metric">${nodes.length} node${nodes.length===1?'':'s'}</span></div><div class="tree-children">`;
   for (const n of nodes) {
     const dCls = n.status === 'online' ? 'ok' : (n.status === 'sleeping' ? 'warn' : 'err');
-    const cpu = n.id === 'hub-local' && state.metrics ? state.metrics.current.cpu_pct.toFixed(0) + '%' : '';
-    tree += `<div class="tree-row" onclick="switchView('summary','${n.hostname}')"><span class="dot ${dCls}"></span><span>${n.hostname}</span><span class="tree-metric">${cpu}</span></div>`;
-  }
-  if (tn.connected) {
-    const h = tn.system ? tn.system.hostname : tn.host;
-    tree += `<div class="tree-row" onclick="switchView('storage','${h}')"><span class="dot ok"></span><span>${h}</span><span class="tree-metric">NAS</span></div><div class="tree-children">`;
-    for (const p of (tn.pools || [])) tree += `<div class="tree-row" onclick="switchView('storage','Pool: ${p.name}')"><span class="dot ${p.healthy?'ok':'err'}"></span><span>${p.name}</span><span class="tree-metric">${fmtBytes(p.size)}</span></div>`;
-    for (const a of (tn.apps || [])) tree += `<div class="tree-row" onclick="switchView('apps','${a.name}')"><span class="dot ${a.state==='RUNNING'?'ok':'dim'}"></span><span>${a.name}</span></div>`;
-    for (const v of (tn.instances || [])) tree += `<div class="tree-row" onclick="switchView('vms','${v.name}')"><span class="dot ${v.status==='RUNNING'?'ok':'dim'}"></span><span>${v.name}</span></div>`;
-    tree += `</div>`;
+    const isHub = n.id === 'hub-local';
+    const cpu = isHub && state.metrics ? state.metrics.current.cpu_pct.toFixed(0) + '% CPU' : n.role;
+    const label = isHub ? srvLabel : n.hostname;
+    tree += `<div class="tree-row" onclick="switchView('${isHub && tn.connected ? 'storage' : 'summary'}','${label}')"><span class="dot ${dCls}"></span><span>${label}</span><span class="tree-metric">${cpu}</span></div>`;
+    if (isHub && tn.connected) {
+      tree += `<div class="tree-children">`;
+      for (const p of (tn.pools || [])) tree += `<div class="tree-row" onclick="switchView('storage','Pool: ${p.name}')"><span class="dot ${p.healthy?'ok':'err'}"></span><span>Pool: ${p.name}</span><span class="tree-metric">${fmtBytes(p.size)}</span></div>`;
+      for (const a of (tn.apps || [])) tree += `<div class="tree-row" onclick="switchView('apps','${a.name}')"><span class="dot ${a.state==='RUNNING'?'ok':'dim'}"></span><span>${a.name}</span></div>`;
+      for (const v of (tn.instances || [])) tree += `<div class="tree-row" onclick="switchView('vms','${v.name}')"><span class="dot ${v.status==='RUNNING'?'ok':'dim'}"></span><span>${v.name}</span></div>`;
+      tree += `</div>`;
+    }
   }
   tree += `</div>`;
   document.getElementById('clusterTree').innerHTML = tree;
@@ -245,7 +372,10 @@ function renderTrueNASViews() {
 
   if (tn.connected) {
     document.getElementById('tnDot').className = 'dot ok';
-    document.getElementById('tnPillLabel').textContent = (state.auth && state.auth.server_name) || (tn.system ? tn.system.hostname : 'Storage Online');
+    const friendlyName = (state.auth && state.auth.server_name && state.auth.server_name !== 'truenas')
+      ? state.auth.server_name
+      : 'Home Server';
+    document.getElementById('tnPillLabel').textContent = friendlyName;
     document.getElementById('tnBanner').style.display = 'none';
     document.getElementById('summaryConnectBtn').style.display = 'none';
     const total = (tn.pools || []).reduce((a, p) => a + (p.size || 0), 0);
@@ -275,59 +405,236 @@ function renderTrueNASViews() {
     document.getElementById('workloadsSummary').innerHTML = rows.length ? `<table><thead><tr><th>Name</th><th>Type</th><th>State</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : `<div style="color:var(--muted);font-size:12.5px;">No apps or VMs deployed yet.</div>`;
   }
 
-  // Storage
+  // Storage (HexOS-Beating Segmented ZFS Breakdown + Physical Drive Chassis Sleds)
   if (!tn.connected) {
-    document.getElementById('storageContent').innerHTML = `<div class="empty"><h3>TrueNAS SCALE Not Connected</h3><p>Connect TrueNAS SCALE to view drive bays, create ZFS pools, initialize SolarOS datasets, and run scrubs.</p><button class="btn" onclick="openModal('modalTrueNAS')">Connect TrueNAS</button></div>`;
+    document.getElementById('storageContent').innerHTML = `<div class="empty"><h3>Storage Engine Disconnected</h3><p>Reconnect to view physical drive bays, ZFS capacity breakdown, and snapshots.</p><button class="btn" onclick="openModal('modalTrueNAS')">Reconnect</button></div>`;
   } else {
+    const datasets = tn.datasets || [];
+    const dsUsed = (suffix) => {
+      const m = datasets.find(x => (x.name || '').endsWith(suffix));
+      return m && m.used ? (m.used.parsed || 0) : 0;
+    };
     const poolsHTML = (tn.pools || []).map(p => {
-      const pct = p.size ? ((p.allocated / p.size) * 100).toFixed(1) : 0;
-      return `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">${p.name} <span class="badge ${p.healthy?'ok':'err'}" style="margin-left:6px;">${p.status}</span></div><div style="display:flex;gap:6px;"><button class="btn ghost sm" onclick="initSolarPool('${p.name}')">Init Solar Datasets</button><button class="btn ghost sm" onclick="scrubPool(${p.id})">Scrub</button></div></div><div style="display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-bottom:6px;"><span>${fmtBytes(p.allocated)} used</span><span>${fmtBytes(p.free)} free of ${fmtBytes(p.size)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div></div>`;
+      const total = p.size || 1;
+      const pct = ((p.allocated / total) * 100).toFixed(1);
+      const segs = [
+        { label: 'Apps & Docker', bytes: dsUsed('/.ix-apps') + dsUsed('/ix-apps') + dsUsed('/solar/appdata'), color: '#3b82f6' },
+        { label: 'Media', bytes: dsUsed('/solar/data'), color: '#f59e0b' },
+        { label: 'Photos', bytes: dsUsed('/solar/photos'), color: '#ec4899' },
+        { label: 'Documents', bytes: dsUsed('/solar/documents'), color: '#a855f7' },
+        { label: 'Games', bytes: dsUsed('/solar/gameservers'), color: '#10b981' },
+        { label: 'Backups', bytes: dsUsed('/solar/backups'), color: '#06b6d4' }
+      ].filter(s => s.bytes >= 1048576);
+      const accounted = segs.reduce((a, b) => a + b.bytes, 0);
+      if (p.allocated > accounted + 1048576) segs.push({ label: tn.docker_pool === p.name ? 'Docker Images & ZFS' : 'System / ZFS', bytes: p.allocated - accounted, color: '#64748b' });
+      const segBar = segs.map(s => `<div class="seg-slice" style="width:${Math.max(1.2, (s.bytes / total) * 100).toFixed(2)}%;background:${s.color};" title="${s.label}: ${fmtBytes(s.bytes)}"></div>`).join('');
+      const segLeg = segs.map(s => `<span><i class="dot" style="background:${s.color}"></i>${s.label} <b>${fmtBytes(s.bytes)}</b></span>`).join('') + `<span><i class="dot" style="background:rgba(148,163,184,0.3)"></i>Free <b>${fmtBytes(p.free)}</b></span>`;
+      return `
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-head">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span class="dot ${p.healthy?'ok pulse':'err'}"></span>
+              <div style="font-size:18px;font-weight:800;letter-spacing:-0.02em;">${p.name}</div>
+              <span class="badge ${p.healthy?'ok':'err'}">${p.healthy ? 'Healthy' : p.status}</span>
+              ${tn.docker_pool === p.name ? `<span class="badge info">Apps Pool</span>` : ''}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn ghost sm" onclick="initSolarPool('${p.name}')">Verify Solar Folders</button>
+              <button class="btn ghost sm" onclick="scrubPool(${p.id})">Scrub Pool</button>
+              <button class="btn sm" onclick="openSnapModal()">+ Snapshot</button>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px;">
+            <div style="font-size:24px;font-weight:800;font-variant-numeric:tabular-nums;">${fmtBytes(p.free)} <span style="font-size:13px;font-weight:500;color:var(--muted);">free of ${fmtBytes(p.size)}</span></div>
+            <div style="font-size:13px;font-weight:700;color:var(--muted);">${pct}% used</div>
+          </div>
+          <div class="seg-bar">${segBar}</div>
+          <div class="seg-legend">${segLeg}</div>
+        </div>`;
     }).join('');
-    const disksHTML = `<div class="card"><div class="card-head"><div class="card-title">Drive Bays (${(tn.disks||[]).length}) · Unused: ${(tn.unused_disks||[]).length}</div><div style="display:flex;gap:6px;">${tn.docker_pool ? `<span class="badge ok">Docker: ${tn.docker_pool}</span>` : `<span class="badge warn">Docker: No Pool</span>`}${tn.virt_pool ? `<span class="badge ok">Incus: ${tn.virt_pool}</span>` : `<span class="badge warn">Incus: No Pool</span>`}</div></div><div class="drive-grid">${(tn.disks||[]).map(d => {
-      const badge = (d.sectorsize === 520 || d.sectorsize === 528) ? `<span class="badge warn">520B SAS</span>` : `<span class="badge info">${d.type||'DISK'}</span>`;
-      const temp = d.temperature ? ` · ${d.temperature}°C` : '';
-      return `<div class="drive-bay"><div style="display:flex;justify-content:space-between;align-items:center;"><strong>/dev/${d.name}</strong>${badge}</div><div style="color:var(--muted);font-size:12px;">${d.model || 'Disk'}${temp}</div><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--dim);"><span>${fmtBytes(d.size)}</span><span>${d.pool ? 'Pool: ' + d.pool : 'Unused'}</span></div></div>`;
-    }).join('')}</div></div>`;
+
+    const disksHTML = `
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Physical Drive Bays (${(tn.disks||[]).length} Drives &middot; ${(tn.unused_disks||[]).length} Unassigned)</div>
+          <div style="display:flex;gap:6px;">
+            ${tn.docker_pool ? `<span class="badge ok">Docker: ${tn.docker_pool}</span>` : `<span class="badge warn">Docker: Unassigned</span>`}
+            ${tn.virt_pool ? `<span class="badge ok">VMs: ${tn.virt_pool}</span>` : `<span class="badge warn">VMs: Unassigned</span>`}
+          </div>
+        </div>
+        <div class="chassis-grid">
+          ${(tn.disks||[]).map((d, idx) => {
+            const isUnused = (tn.unused_disks||[]).some(u => u.name === d.name);
+            const isBoot = !isUnused && (!d.pool || d.pool === 'boot-pool');
+            const sledColor = isBoot ? '#3b82f6' : (isUnused ? '#f59e0b' : '#22c55e');
+            const roleLabel = isBoot ? 'OS BOOT DRIVE' : (d.pool ? 'POOL: ' + d.pool.toUpperCase() : 'READY TO ADD');
+            const temp = d.temperature ? `${d.temperature}°C` : 'SMART OK';
+            return `
+              <div class="drive-sled" style="--sled-color:${sledColor}">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <div style="display:flex;align-items:center;gap:8px;"><span class="drive-led"></span><strong style="font-size:14px;">Bay ${idx+1} &middot; /dev/${d.name}</strong></div>
+                  <span class="badge ${isBoot?'info':(isUnused?'warn':'ok')}">${d.type||'DISK'}</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--muted);">${d.model || 'Storage Drive'}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-top:4px;">
+                  <strong style="font-size:15px;">${fmtBytes(d.size)}</strong>
+                  <span style="color:var(--dim);">${temp}</span>
+                </div>
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--dim);padding-top:6px;border-top:1px solid var(--border);">
+                  <span>${roleLabel}</span>
+                  <span style="font-family:monospace;">${(d.serial || '').slice(0,14)}</span>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>`;
     document.getElementById('storageContent').innerHTML = poolsHTML + disksHTML;
 
     const snaps = tn.snapshots || [];
-    document.getElementById('snapshotsContent').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">ZFS Snapshots (${snaps.length})</div><button class="btn ghost sm" onclick="openSnapModal()">+ Snapshot</button></div>${
-      snaps.length ? `<table><thead><tr><th>Snapshot</th><th>Dataset</th><th></th></tr></thead><tbody>${snaps.map(s => `<tr><td><strong>${s.snapshot_name}</strong></td><td style="font-family:monospace;color:var(--muted)">${s.dataset}</td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="rollbackSnap('${s.id}')">Rollback</button><button class="btn danger sm" onclick="deleteSnap('${s.id}')">Delete</button></td></tr>`).join('')}</tbody></table>`
-      : '<div style="color:var(--muted);font-size:12.5px;">No user dataset snapshots yet.</div>'
-    }</div>`;
+    document.getElementById('snapshotsContent').innerHTML = `
+      <div class="card">
+        <div class="card-head"><div class="card-title">ZFS Point-in-Time Snapshots (${snaps.length})</div><button class="btn ghost sm" onclick="openSnapModal()">+ Take Snapshot</button></div>
+        ${snaps.length ? `<div class="grid-cards">${snaps.map(s => `
+          <div class="action-card" style="padding:13px 15px;">
+            <div>
+              <div style="font-weight:700;font-size:13.5px;">${s.snapshot_name}</div>
+              <div style="font-family:monospace;font-size:11.5px;color:var(--muted);margin-top:3px;">${s.dataset}</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn ghost xs" onclick="rollbackSnap('${s.id}')">Rollback</button>
+              <button class="btn danger xs" onclick="deleteSnap('${s.id}')">Delete</button>
+            </div>
+          </div>`).join('')}</div>`
+        : '<div style="color:var(--muted);font-size:13px;">No snapshots yet. Click <strong>+ Take Snapshot</strong> before major changes for instant zero-copy rollback.</div>'}
+      </div>`;
   }
 
-  // Folders
+  // Shared Folders (Visual HexOS-Beating Cards + 1-Click Windows/Mac SMB Copy + App Safety Badges!)
+  const hostIP = location.hostname || '127.0.0.1';
+  const folderApps = {
+    media: { color: '#f59e0b', apps: 'Jellyfin, Solar Media, Radarr, Sonarr, Pinchflat' },
+    photos: { color: '#ec4899', apps: 'Immich Photos, Local AI Search' },
+    documents: { color: '#a855f7', apps: 'Paperless-ngx, Syncthing, Local AI Search' },
+    backups: { color: '#06b6d4', apps: 'Buddy Backup, Solar Seed' }
+  };
   if (!tn.connected) {
-    document.getElementById('foldersContent').innerHTML = `<div class="empty"><h3>TrueNAS SCALE Not Connected</h3><p>Connect TrueNAS SCALE to manage SMB, NFS, and macOS Time Machine shares.</p><button class="btn" onclick="openModal('modalTrueNAS')">Connect TrueNAS</button></div>`;
+    document.getElementById('foldersContent').innerHTML = `<div class="empty"><h3>Storage Disconnected</h3><p>Reconnect storage to manage network folders.</p><button class="btn" onclick="openModal('modalTrueNAS')">Reconnect</button></div>`;
   } else {
-    document.getElementById('foldersContent').innerHTML = `<div class="card"><table><thead><tr><th>Folder</th><th>Path</th><th>Access</th><th>Time Machine</th><th></th></tr></thead><tbody>${
-      (tn.shares || []).map(s => `<tr><td><strong>${s.name}</strong></td><td style="font-family:monospace;color:var(--muted)">${s.path}</td><td>${s.guestok ? 'Public' : 'Private'}</td><td>${s.timemachine ? 'Enabled' : 'Off'}</td><td style="text-align:right"><button class="btn danger sm" onclick="deleteShare(${s.id})">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">No SMB shares configured.</td></tr>'
-    }</tbody></table></div>`;
+    const shares = tn.shares || [];
+    document.getElementById('foldersContent').innerHTML = shares.length
+      ? `<div class="folder-grid">${shares.map(s => {
+          const meta = folderApps[(s.name || '').toLowerCase()] || { color: '#3b82f6', apps: 'Network File Share' };
+          const winPath = `\\\\${hostIP}\\${s.name}`;
+          const macPath = `smb://${hostIP}/${s.name}`;
+          return `
+            <div class="folder-card">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+                <div style="display:flex;align-items:center;gap:12px;">
+                  <div class="folder-ico" style="background:${meta.color}22;color:${meta.color};border:1px solid ${meta.color}44;">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  </div>
+                  <div>
+                    <div style="font-size:16px;font-weight:800;letter-spacing:-0.02em;">${s.name}</div>
+                    <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Used by ${meta.apps}</div>
+                  </div>
+                </div>
+                <span class="badge ${s.guestok ? 'warn' : 'ok'}">${s.guestok ? 'Public' : 'Private'}</span>
+              </div>
+              <div class="path-pill">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${winPath}</span>
+                <div style="display:flex;gap:5px;flex-shrink:0;">
+                  <button class="btn ghost xs" onclick="copyText('${winPath.replace(/\\/g, '\\\\')}')">Win</button>
+                  <button class="btn ghost xs" onclick="copyText('${macPath}')">Mac</button>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:8px;border-top:1px solid var(--border);">
+                <span style="font-family:monospace;font-size:11.5px;color:var(--dim);">${s.path}</span>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn ghost sm" onclick="browseFiles('${s.path}')">Browse</button>
+                  <button class="btn danger sm" onclick="deleteShareSafe(${s.id},'${s.name.replace(/'/g,'')}','${meta.apps.replace(/'/g,'')}')">Delete</button>
+                </div>
+              </div>
+            </div>`;
+        }).join('')}</div>`
+      : `<div class="empty"><h3>No Shared Folders Yet</h3><p>Create a shared folder to access files from Windows Explorer, macOS Finder, and your phone.</p><button class="btn sm" onclick="document.getElementById('newShareBtn').click()">+ New Folder</button></div>`;
   }
 
-  // Installed Apps
+  // Installed Apps — Rich Visual Stack Cards (NO MORE UGLY RAW TABLE!)
+  const stackMetaMap = {
+    'solar-media-suite': { icon: 'jellyfin', title: 'Movies, TV & Music Suite', port: 8096, desc: 'Jellyfin, Seerr, Pinchflat, Qui, qBittorrent (VPN) & *arr stack' },
+    'solar-media': { icon: 'solar-media', title: 'Solar Media Player', port: 8097, desc: 'Clean modern web player for your Jellyfin library' },
+    'immich': { icon: 'immich', title: 'Immich Photos', port: 2283, desc: 'Private phone photo & video backup with local AI' },
+    'solar-home-life': { icon: 'home-assistant', title: 'Smart Home & Kitchen', port: 8123, desc: 'Home Assistant, Mealie recipes & Uptime Kuma' },
+    'solar-cloudflared': { icon: 'cloudflare', title: 'Cloudflare Tunnel', port: 0, desc: 'Encrypted zero-port-forward remote access connector' },
+    'solar-ai-chat': { icon: 'ollama', title: 'Private Local AI Chat', port: 3000, desc: 'Ollama + Open WebUI local LLM stack' },
+    'solar-privacy': { icon: 'adguard-home', title: 'Ad-Blocking & Passwords', port: 3080, desc: 'AdGuard Home, Vaultwarden & Pocket ID' },
+    'solar-docs-cloud': { icon: 'paperless-ngx', title: 'Paperless Docs & Sync', port: 8001, desc: 'Paperless-ngx OCR & Syncthing' }
+  };
   document.getElementById('installedAppsWrap').innerHTML = tn.connected && (tn.apps || []).length
-    ? `<div class="card"><div class="card-head"><div class="card-title">Installed Apps (${tn.apps.length})</div></div><table><thead><tr><th>Application</th><th>Version</th><th>Status</th><th></th></tr></thead><tbody>${
-        tn.apps.map(a => `<tr><td><strong>${a.name}</strong></td><td>${a.human_version || '--'}</td><td><span class="badge ${a.state.toLowerCase()}">${a.state}</span></td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="openAppLogs('${a.name}')">Logs</button><button class="btn ghost sm" onclick="tnAppAct('${a.name}','${a.state==='RUNNING'?'stop':'start'}')">${a.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnAppAct('${a.name}','upgrade')">Update</button><button class="btn danger sm" onclick="tnAppAct('${a.name}','delete')">Delete</button></td></tr>`).join('')
-      }</tbody></table></div>` : '';
+    ? `<div class="section-head" style="margin-top:0;"><h2>Installed &amp; Running <span class="section-sub">${tn.apps.length} active stack(s)</span></h2></div>
+       <div class="installed-grid">${tn.apps.map(a => {
+         const meta = stackMetaMap[a.name.toLowerCase()] || { icon: a.name, title: a.name, port: 0, desc: 'Installed container app' };
+         const stLow = (a.state || '').toLowerCase();
+         const stLabel = stLow === 'running' ? 'Running' : (stLow === 'deploying' ? 'Starting...' : (stLow === 'stopped' ? 'Stopped' : 'Needs Attention'));
+         const stCls = stLow === 'running' ? 'ok' : (stLow === 'deploying' ? 'warn' : 'err');
+         return `
+           <div class="installed-card">
+             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+               <div style="display:flex;align-items:center;gap:11px;">
+                 <div class="cat-ico">${iconMarkup(meta.icon, meta.title)}</div>
+                 <div>
+                   <div style="font-size:15px;font-weight:700;">${meta.title}</div>
+                   <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${meta.desc}</div>
+                 </div>
+               </div>
+               <span class="badge ${stCls}">${stLabel}</span>
+             </div>
+             <div class="installed-actions">
+               ${meta.port ? `<a class="btn xs" href="http://${hostIP}:${meta.port}" target="_blank" rel="noopener" style="text-decoration:none;">Open &nearr;</a>` : ''}
+               <button class="btn ghost xs" onclick="openAppLogs('${a.name}')">Logs</button>
+               <button class="btn ghost xs" onclick="tnAppAct('${a.name}','${a.state==='RUNNING'?'stop':'start'}')">${a.state==='RUNNING'?'Stop':'Start'}</button>
+               <button class="btn ghost xs" onclick="tnAppAct('${a.name}','upgrade')">Update</button>
+               <button class="btn danger xs" style="margin-left:auto;" onclick="tnAppAct('${a.name}','delete')">Remove</button>
+             </div>
+           </div>`;
+       }).join('')}</div>` : '';
 
   // Live VMs
   document.getElementById('liveVmsWrap').innerHTML = tn.connected && (tn.instances || []).length
-    ? `<div class="card"><div class="card-head"><div class="card-title">Active Instances (${tn.instances.length})</div></div><table><thead><tr><th>Name</th><th>Type</th><th>vCPU</th><th>Memory</th><th>Status</th><th></th></tr></thead><tbody>${
-        tn.instances.map(v => `<tr><td><strong>${v.name}</strong></td><td>${v.type}</td><td>${v.cpu || '--'}</td><td>${fmtBytes(v.memory)}</td><td><span class="badge ${v.status.toLowerCase()}">${v.status}</span></td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="tnVmAct('${v.id}','${v.status==='RUNNING'?'stop':'start'}')">${v.status==='RUNNING'?'Stop':'Start'}</button><button class="btn danger sm" onclick="tnVmAct('${v.id}','delete')">Delete</button></td></tr>`).join('')
-      }</tbody></table></div>` : '';
+    ? `<div class="section-head" style="margin-top:0;"><h2>Running Virtual Machines (${tn.instances.length})</h2></div>
+       <div class="installed-grid">${tn.instances.map(v => `
+         <div class="installed-card">
+           <div style="display:flex;justify-content:space-between;align-items:center;">
+             <div><strong>${v.name}</strong><div style="font-size:12px;color:var(--muted);margin-top:2px;">${v.type} &middot; ${v.cpu || '--'} vCPU &middot; ${fmtBytes(v.memory)}</div></div>
+             <span class="badge ${v.status.toLowerCase()}">${v.status}</span>
+           </div>
+           <div class="installed-actions">
+             <button class="btn ghost xs" onclick="tnVmAct('${v.id}','${v.status==='RUNNING'?'stop':'start'}')">${v.status==='RUNNING'?'Stop':'Start'}</button>
+             <button class="btn danger xs" style="margin-left:auto;" onclick="tnVmAct('${v.id}','delete')">Delete</button>
+           </div>
+         </div>`).join('')}</div>` : '';
 
-  // Health
+  // Health & System Services
   if (!tn.connected) {
-    document.getElementById('healthContent').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">TrueNAS Alerts</div></div><div style="color:var(--muted);font-size:12.5px;">Connect TrueNAS SCALE to pull live ZFS, SMART, and UPS alerts. Click <strong>Run Diagnostics</strong> above for host checks.</div></div>`;
+    document.getElementById('healthContent').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">System Alerts</div></div><div style="color:var(--muted);font-size:12.5px;">Click <strong>Run 20-Point Diagnostics</strong> above for host checks.</div></div>`;
   } else {
     const alerts = (tn.alerts || []).filter(a => !a.dismissed);
     const svcs = tn.services || [];
-    const svcsHTML = svcs.length ? `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">System Services</div></div><div style="display:flex;gap:10px;flex-wrap:wrap;">${svcs.map(s => `<div style="background:#0e131c;border:1px solid var(--border);border-radius:8px;padding:8px 12px;display:flex;align-items:center;gap:8px;"><span class="dot ${s.state==='RUNNING'?'ok':'dim'}"></span><strong>${s.service.toUpperCase()}</strong><span class="badge ${s.state==='RUNNING'?'ok':'stopped'}">${s.state}</span><button class="btn ghost sm" onclick="tnSvcAct('${s.service}','${s.state==='RUNNING'?'stop':'start'}')">${s.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnSvcAct('${s.service}','restart')">Restart</button></div>`).join('')}</div></div>` : '';
+    const svcNames = { cifs: 'SMB File Sharing', nfs: 'NFS Shares', ssh: 'SSH Terminal', smartd: 'Drive SMART Health' };
+    const svcsHTML = svcs.length ? `<div class="card" style="margin-bottom:14px;"><div class="card-head"><div class="card-title">Core System Services</div></div><div class="grid-cards">${svcs.map(s => `
+      <div class="action-card" style="padding:14px 16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;align-items:center;gap:8px;"><span class="dot ${s.state==='RUNNING'?'ok':'dim'}"></span><strong>${svcNames[s.service] || s.service.toUpperCase()}</strong></div>
+          <span class="badge ${s.state==='RUNNING'?'ok':'stopped'}">${s.state}</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn ghost xs" onclick="tnSvcAct('${s.service}','${s.state==='RUNNING'?'stop':'start'}')">${s.state==='RUNNING'?'Stop':'Start'}</button>
+          <button class="btn ghost xs" onclick="tnSvcAct('${s.service}','restart')">Restart</button>
+        </div>
+      </div>`).join('')}</div></div>` : '';
     document.getElementById('healthContent').innerHTML = svcsHTML + `<div class="card"><div class="card-head"><div class="card-title">System Alerts (${alerts.length})</div></div>${
-      alerts.length ? alerts.map(a => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;"><div><span class="badge ${a.level==='CRITICAL'?'err':(a.level==='WARNING'?'warn':'info')}" style="margin-right:8px;">${a.level}</span><span>${a.formatted}</span></div><button class="btn ghost sm" onclick="dismissAlert('${a.uuid}')">Dismiss</button></div>`).join('')
-      : '<div style="color:#4ade80;font-size:13px;">Zero active system alerts.</div>'
+      alerts.length ? alerts.map(a => `<div style="padding:9px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;"><div><span class="badge ${a.level==='CRITICAL'?'err':(a.level==='WARNING'?'warn':'info')}" style="margin-right:8px;">${a.level}</span><span>${a.formatted}</span></div><button class="btn ghost sm" onclick="dismissAlert('${a.uuid}')">Dismiss</button></div>`).join('')
+      : '<div style="color:#22c55e;font-size:13.5px;font-weight:600;">&#10003; Zero active system alerts — everything is healthy.</div>'
     }</div>`;
   }
 }
@@ -374,20 +681,117 @@ const BUNDLED_ICONS = {
   'homebox': '/ui/icons/homebox.svg',
   'convertx': '/ui/icons/convertx.png',
   'peanut': '/ui/icons/peanut.svg',
-  'messer-swipe': '/ui/icons/messer-swipe.svg'
+  'messer-swipe': '/ui/icons/messer-swipe.svg',
+  'arm': '/ui/icons/automatic-ripping-machine.svg',
+  'automatic-ripping-machine': '/ui/icons/automatic-ripping-machine.svg',
+  'wolf': '/ui/icons/wolf.svg',
+  'wolf-streaming': '/ui/icons/wolf.svg',
+  'ubuntu': '/ui/icons/ubuntu.svg',
+  'ubuntu-server': '/ui/icons/ubuntu.svg',
+  'fedora': '/ui/icons/fedora.svg',
+  'fedora-workstation': '/ui/icons/fedora.svg',
+  'debian': '/ui/icons/debian.svg',
+  'linux-mint': '/ui/icons/linux-mint.svg',
+  'windows': '/ui/icons/windows.svg',
+  'windows11': '/ui/icons/windows.svg',
+  'windows-11': '/ui/icons/windows.svg',
+  'haos': '/ui/icons/home-assistant.svg',
+  'arch': '/ui/icons/arch.svg',
+  'bazzite': '/ui/icons/bazzite.svg',
+  'cachyos': '/ui/icons/cachyos.svg',
+  'cloudflare': '/ui/icons/cloudflare.svg',
+  'mullvad': '/ui/icons/mullvad.svg',
+  'tailscale': '/ui/icons/tailscale.svg',
+  'palworld': '/ui/icons/palworld.png',
+  'valheim': '/ui/icons/valheim.png',
+  'terraria': '/ui/icons/terraria.png',
+  'factorio': '/ui/icons/factorio.png',
+  'satisfactory': '/ui/icons/satisfactory.png',
+  'rust': '/ui/icons/rust-game.svg',
+  'docker': '/ui/icons/docker.svg'
 };
-const INVERT_DARK_ICONS = new Set(['ollama', 'ollama-openwebui', 'vaultwarden']);
+const INVERT_DARK_ICONS = new Set(['ollama', 'ollama-openwebui', 'vaultwarden', 'rust']);
+const INVERT_LIGHT_ICONS = new Set(['qui']);
 
-function iconMarkup(slug, label) {
+function iconMarkup(slug, label, onDark = false) {
   const key = (slug || '').toLowerCase();
-  const src = BUNDLED_ICONS[key];
+  let matchedKey = key;
+  let src = BUNDLED_ICONS[key];
+  if (!src) {
+    for (const k of Object.keys(BUNDLED_ICONS)) {
+      if (key.includes(k)) { src = BUNDLED_ICONS[k]; matchedKey = k; break; }
+    }
+  }
   if (src) {
-    const style = INVERT_DARK_ICONS.has(key) ? ' style="filter:invert(1) brightness(1.15);"' : '';
-    return `<img src="${src}" alt="${label || slug}" loading="lazy"${style} />`;
+    const isLight = !onDark && document.documentElement.getAttribute('data-theme') === 'light';
+    let filt = '';
+    if (!isLight && (INVERT_DARK_ICONS.has(key) || INVERT_DARK_ICONS.has(matchedKey))) {
+      filt = ' style="filter:invert(1) brightness(1.15);"';
+    } else if (isLight && (INVERT_LIGHT_ICONS.has(key) || INVERT_LIGHT_ICONS.has(matchedKey))) {
+      filt = ' style="filter:invert(0.85) contrast(1.2);"';
+    }
+    return `<img src="${src}" alt="${label || slug}"${filt} />`;
   }
   const ch = ((label || slug || 'A')[0] || 'A').toUpperCase();
-  return `<span style="font-weight:800;font-size:15px;color:#fbbf24;">${ch}</span>`;
+  return `<span style="font-weight:800;font-size:15px;color:var(--solar);">${ch}</span>`;
 }
+
+const GAME_THEMES = {
+  'minecraft-java': { bg: 'linear-gradient(135deg,#14532d,#166534,#052e16)', tag: 'Modrinth 1-Click' },
+  'minecraft-bedrock': { bg: 'linear-gradient(135deg,#065f46,#047857,#064e3b)', tag: 'Crossplay' },
+  'palworld': { bg: 'linear-gradient(135deg,#1d4ed8,#0284c7,#0c4a6e)', tag: 'Co-op Survival' },
+  'valheim': { bg: 'linear-gradient(135deg,#9a3412,#c2410c,#431407)', tag: 'Viking Co-op' },
+  'satisfactory': { bg: 'linear-gradient(135deg,#b45309,#d97706,#451a03)', tag: 'Factory' },
+  'rust': { bg: 'linear-gradient(135deg,#991b1b,#b91c1c,#450a0a)', tag: 'PvP Survival' },
+  'cs2': { bg: 'linear-gradient(135deg,#c2410c,#1e3a8a,#0f172a)', tag: 'FPS · Workshop' },
+  'project-zomboid': { bg: 'linear-gradient(135deg,#3f6212,#14532d,#1a2e05)', tag: 'Workshop Mods' },
+  'terraria-tmodloader': { bg: 'linear-gradient(135deg,#15803d,#0d9488,#042f2e)', tag: 'tModLoader' },
+  'enshrouded': { bg: 'linear-gradient(135deg,#4c1d95,#6d28d9,#1e1b4b)', tag: '16p Co-op RPG' },
+  'factorio': { bg: 'linear-gradient(135deg,#78350f,#b45309,#27272a)', tag: 'Automation' },
+  '7-days-to-die': { bg: 'linear-gradient(135deg,#7f1d1d,#451a03,#18181b)', tag: 'Zombie Survival' },
+  'v-rising': { bg: 'linear-gradient(135deg,#881337,#9f1239,#1f0711)', tag: 'Vampire Castle' },
+  'sons-of-the-forest': { bg: 'linear-gradient(135deg,#064e3b,#365314,#142318)', tag: 'Survival Horror' },
+  'ark': { bg: 'linear-gradient(135deg,#0e7490,#0369a1,#082f49)', tag: 'Dinosaurs' },
+  'l4d2': { bg: 'linear-gradient(135deg,#7c2d12,#3f6212,#1c1917)', tag: '4p Co-op' },
+  'cod4x': { bg: 'linear-gradient(135deg,#334155,#1e293b,#0f172a)', tag: 'Classic FPS' },
+  'hytale': { bg: 'linear-gradient(135deg,#0f766e,#2563eb,#1e1b4b)', tag: 'Sandbox RPG' },
+  'stardew-valley': { bg: 'linear-gradient(135deg,#15803d,#ca8a04,#365314)', tag: 'Cozy Co-op' },
+  'subnautica-nitrox': { bg: 'linear-gradient(135deg,#0369a1,#0891b2,#0c4a6e)', tag: 'Ocean Co-op' }
+};
+
+function gameEmblem(id, name) {
+  if (BUNDLED_ICONS[id] || Object.keys(BUNDLED_ICONS).some(k => id.includes(k))) {
+    return iconMarkup(id, name, true);
+  }
+  const svgs = {
+    'cs2': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="2" fill="#fff"/></svg>',
+    'project-zomboid': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M12 2L4 7v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V7l-8-5z"/><path d="M9 12h6M12 9v6"/></svg>',
+    'enshrouded': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M12 2c2 4 6 6 6 11a6 6 0 1 1-12 0c0-3 1.5-5.5 3-7 0 2 1 3 2 3 0-3 1-5 1-7z"/></svg>',
+    '7-days-to-die': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><circle cx="12" cy="10" r="6"/><path d="M9 16v4h6v-4M10 10h.01M14 10h.01"/></svg>',
+    'v-rising': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M3 20h18M5 20V8l3 2 4-6 4 6 3-2v12"/></svg>',
+    'sons-of-the-forest': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M12 3L5 14h4l-3 6h12l-3-6h4L12 3z"/></svg>',
+    'ark': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><polygon points="12,3 21,19 3,19"/><polygon points="12,9 16,16 8,16"/></svg>',
+    'l4d2': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M7 11V5a1.5 1.5 0 0 1 3 0v5M10 10V4a1.5 1.5 0 0 1 3 0v6M13 10V5a1.5 1.5 0 0 1 3 0v6M16 11V8a1.5 1.5 0 0 1 3 0v7a6 6 0 0 1-6 6h-2a6 6 0 0 1-6-6v-3a1.5 1.5 0 0 1 2 0"/></svg>',
+    'cod4x': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><polygon points="12,2 15,9 22,9 16.5,14 18.5,21 12,17 5.5,21 7.5,14 2,9 9,9"/></svg>',
+    'hytale': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><polygon points="12,2 20,7 20,17 12,22 4,17 4,7"/><path d="M12 22V12M20 7l-8 5-8-5"/></svg>',
+    'stardew-valley': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M12 22V11"/><path d="M12 11C12 6 7 4 4 5c0 4 3 6 8 6z"/><path d="M12 14c0-4 4-7 8-6-1 4-4 6-8 6z"/></svg>',
+    'subnautica-nitrox': '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M2 15c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/><path d="M5 12a7 7 0 0 1 14 0"/><circle cx="12" cy="9" r="2"/></svg>'
+  };
+  return svgs[id] || `<span style="font-weight:800;font-size:16px;color:#fff;">${(name||'G')[0]}</span>`;
+}
+
+const VM_THEMES = {
+  'bazzite': { bg: 'linear-gradient(135deg,#3b0764,#6d28d9,#1d4ed8)', badges: ['Gaming', 'GPU Ready'] },
+  'cachyos': { bg: 'linear-gradient(135deg,#064e3b,#0d9488,#0f172a)', badges: ['Arch', 'Ultra Fast'] },
+  'fedora': { bg: 'linear-gradient(135deg,#1e3a8a,#2563eb,#1e40af)', badges: ['Cloud Image', '60s Boot'] },
+  'linux-mint': { bg: 'linear-gradient(135deg,#14532d,#16a34a,#065f46)', badges: ['Beginner Friendly'] },
+  'ubuntu': { bg: 'linear-gradient(135deg,#7c2d12,#ea580c,#9a3412)', badges: ['LTS Server', 'Cloud-Init'] },
+  'windows11': { bg: 'linear-gradient(135deg,#0c4a6e,#0284c7,#1d4ed8)', badges: ['TPM 2.0', 'Auto VirtIO'] },
+  'haos': { bg: 'linear-gradient(135deg,#0e7490,#06b6d4,#155e75)', badges: ['Smart Home', 'USB Pass'] },
+  'custom-iso': { bg: 'linear-gradient(135deg,#334155,#475569,#1e293b)', badges: ['Bring Your Own ISO'] }
+};
+
+state.appQuery = '';
 
 function renderCatalog() {
   const installed = new Set(((state.truenas || {}).apps || []).map(a => (a.name || '').toLowerCase()));
@@ -408,7 +812,7 @@ function renderCatalog() {
             <div class="stack-replaces" style="margin-top:6px;">Replaces ${s.replaces}</div>
             <div style="font-size:12.5px;color:var(--muted);line-height:1.5;margin-top:8px;">${s.description}</div>
           </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);margin-top:auto;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:10px;border-top:1px solid var(--border);margin-top:auto;">
             <span style="font-size:11.5px;color:var(--dim);font-family:monospace;">${(s.ports||[]).join(' ')}</span>
             ${isInstalled
               ? `<button class="btn ghost sm" onclick="switchView('summary')">Open on Home &rarr;</button>`
@@ -420,45 +824,293 @@ function renderCatalog() {
 
   const apps = state.catalog.apps || [];
   const cats = ['all', ...new Set(apps.map(a => a.category))];
-  document.getElementById('appFilterBar').innerHTML = cats.map(c => `<button class="chip ${state.category===c?'active':''}" onclick="setCategory('${c}')">${c.charAt(0).toUpperCase()+c.slice(1)}</button>`).join('');
-  const q = (document.getElementById('globalSearch').value || '').toLowerCase();
+  document.getElementById('appFilterBar').innerHTML =
+    cats.map(c => `<button class="chip ${state.category===c?'active':''}" onclick="setCategory('${c}')">${c.charAt(0).toUpperCase()+c.slice(1)}</button>`).join('') +
+    `<input id="appInlineFilter" type="text" value="${state.appQuery.replace(/"/g,'&quot;')}" placeholder="Filter apps..." oninput="setAppQuery(this.value)" style="margin-left:auto;background:var(--input);border:1px solid var(--border);color:var(--text);border-radius:999px;padding:5px 13px;font-size:12.5px;outline:none;min-width:170px;" />`;
+  const q = (state.appQuery || '').trim().toLowerCase();
   const filtered = apps.filter(a => (state.category === 'all' || a.category === state.category) && (!q || a.name.toLowerCase().includes(q) || a.description.toLowerCase().includes(q)));
 
   document.getElementById('appCatalogGrid').innerHTML = filtered.map(a =>
     `<div class="app-tile"><div class="app-head"><div style="display:flex;align-items:center;gap:10px;"><div class="cat-ico">${iconMarkup(a.id, a.name)}</div><div class="app-name">${a.name}</div></div><span class="badge info">${a.category}</span></div>` +
     `<div class="app-desc">${a.description}</div>` +
     `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${a.port ? ':' + a.port : 'stack'}</span><button class="btn ghost sm" onclick="openDeploy('catalog','${a.id}','${a.name.replace(/'/g,'')}')">Install</button></div></div>`
-  ).join('');
+  ).join('') || `<div class="empty" style="grid-column:1/-1;"><h3>No apps match "${state.appQuery}"</h3><p>Try a different keyword or switch back to All categories.</p></div>`;
 
-  document.getElementById('gamesCatalogGrid').innerHTML = (state.catalog.games || []).map(g =>
-    `<div class="app-tile"><div class="app-head"><div class="app-name">${g.name}</div><span class="badge ok">${g.protocol.toUpperCase()} ${g.default_port}</span></div>` +
-    `<div class="app-desc">${g.description}</div>` +
-    `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${(g.recommended_ram_mb/1024).toFixed(0)} GB rec</span><button class="btn ghost sm" onclick="openDeploy('game','${g.id}','${g.name.replace(/'/g,'')}',${Math.round(g.recommended_ram_mb/1024)},${g.default_port})">Deploy</button></div></div>`
-  ).join('');
+  // Rich Arcade Game Server Cards
+  document.getElementById('gamesCatalogGrid').innerHTML = (state.catalog.games || []).map(g => {
+    const th = GAME_THEMES[g.id] || { bg: 'linear-gradient(135deg,#1e293b,#334155)', tag: 'Dedicated' };
+    const isInstalled = installed.has((g.id || '').toLowerCase());
+    return `
+      <div class="media-card">
+        <div class="media-card-banner" style="background:${th.bg};">
+          <div class="media-card-ico">
+            ${gameEmblem(g.id, g.name)}
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
+            <span style="background:rgba(15,23,42,0.58);color:#f8fafc;border:1px solid rgba(255,255,255,0.18);font-size:10.5px;font-weight:700;padding:3px 9px;border-radius:999px;">${th.tag}</span>
+            <span style="font-family:monospace;font-size:11px;color:rgba(255,255,255,0.88);">${g.protocol.toUpperCase()} :${g.default_port}</span>
+          </div>
+        </div>
+        <div class="media-card-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <div style="font-weight:800;font-size:15px;letter-spacing:-0.02em;">${g.name}</div>
+            ${isInstalled ? `<span class="badge ok">Installed</span>` : ''}
+          </div>
+          <div class="app-desc">${g.description}</div>
+          <div class="app-foot">
+            <span style="font-size:11.5px;color:var(--dim);">${(g.recommended_ram_mb/1024).toFixed(0)} GB RAM rec</span>
+            <button class="btn ${isInstalled?'ghost':''} sm" onclick="openDeploy('game','${g.id}','${g.name.replace(/'/g,'')}',${Math.round(g.recommended_ram_mb/1024)},${g.default_port})">${isInstalled ? 'Redeploy' : 'Deploy Server'}</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
 
-  document.getElementById('vmTemplatesGrid').innerHTML = (state.catalog.vms || []).map(v =>
-    `<div class="app-tile"><div class="app-head"><div class="app-name">${v.name}</div><span class="badge info">${v.category}</span></div>` +
-    `<div class="app-desc">${v.description}</div>` +
-    `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${v.default_cpus}c · ${(v.default_ram_mb/1024).toFixed(0)} GB</span><button class="btn ghost sm" onclick="prefillVM('${v.id}',${v.default_cpus},${Math.round(v.default_ram_mb/1024)})">Use Template</button></div></div>`
-  ).join('');
+  // Rich Official OS Logo VM Template Cards
+  document.getElementById('vmTemplatesGrid').innerHTML = (state.catalog.vms || []).map(v => {
+    const th = VM_THEMES[v.id] || { bg: 'linear-gradient(135deg,#1e293b,#334155)', badges: [v.category] };
+    const ico = v.id === 'custom-iso'
+      ? '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>'
+      : iconMarkup(v.id, v.name, true);
+    return `
+      <div class="media-card">
+        <div class="media-card-banner" style="background:${th.bg};">
+          <div class="media-card-ico">
+            ${ico}
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+            ${th.badges.map(b => `<span style="background:rgba(15,23,42,0.58);color:#f8fafc;border:1px solid rgba(255,255,255,0.18);font-size:10.5px;font-weight:700;padding:3px 9px;border-radius:999px;">${b}</span>`).join('')}
+          </div>
+        </div>
+        <div class="media-card-body">
+          <div style="font-weight:800;font-size:15px;letter-spacing:-0.02em;">${v.name}</div>
+          <div class="app-desc">${v.description}</div>
+          <div class="app-foot">
+            <span style="font-size:11.5px;color:var(--dim);white-space:nowrap;">${v.default_cpus}c &middot; ${(v.default_ram_mb/1024).toFixed(0)} GB &middot; ${v.default_disk_gb} GB</span>
+            <button class="btn ghost sm" onclick="prefillVM('${v.id}',${v.default_cpus},${Math.round(v.default_ram_mb/1024)})">Launch VM</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
 }
 
 function renderIngressAndBackups() {
+  const host = location.hostname || '127.0.0.1';
+  const tn = state.truenas || {};
+  const installed = new Set((tn.apps || []).map(a => (a.name || '').toLowerCase()));
   const ing = state.ingress || {};
-  if (!ing.cloudflare_connected) {
-    document.getElementById('ingressStatusBox').innerHTML = `<div class="empty" style="padding:20px;"><h3>No Tunnel Connected</h3><p>Connect Cloudflare API to automatically provision a managed tunnel and DNS CNAME records.</p><button class="btn sm" onclick="openModal('modalCF')">Connect Cloudflare</button></div>`;
-  } else {
-    document.getElementById('ingressStatusBox').innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong>${ing.cloudflare.domain}</strong><span class="badge ok">Active</span></div><div style="font-size:12px;color:var(--muted);margin-bottom:12px;">Tunnel: <code>${ing.cloudflare.tunnel_name}</code> (${ing.cloudflare.tunnel_id})</div><button class="btn ghost sm" onclick="deployCloudflared()">Deploy cloudflared to TrueNAS</button>`;
-  }
   const routes = ing.routes || [];
-  document.getElementById('ingressRoutesBox').innerHTML = routes.length
-    ? `<table><thead><tr><th>Hostname</th><th>Target</th><th>Auth</th></tr></thead><tbody>${routes.map(r => `<tr><td><strong>${r.subdomain}.${r.domain}</strong></td><td style="font-family:monospace;color:var(--muted)">${r.target}</td><td><span class="badge info">${r.auth_mode}</span></td></tr>`).join('')}</tbody></table>`
-    : `<div style="color:var(--muted);font-size:12.5px;">No exposed routes yet.</div>`;
+  const cfOn = !!ing.cloudflare_connected;
+  const dom = cfOn ? (ing.cloudflare.domain || 'your-domain.com') : 'Not Connected';
+  const cfContainerUp = installed.has('solar-cloudflared');
+  const cfBtn = document.getElementById('openCfModalBtn');
+  const rtBtn = document.getElementById('openAddRouteBtn');
+  if (cfBtn && rtBtn) {
+    if (cfOn) {
+      cfBtn.className = 'btn ghost sm';
+      cfBtn.textContent = 'Tunnel Settings';
+      rtBtn.className = 'btn sm';
+    } else {
+      cfBtn.className = 'btn sm';
+      cfBtn.textContent = 'Connect Cloudflare Tunnel';
+      rtBtn.className = 'btn ghost sm';
+    }
+  }
 
+  // Visual Zero-Port-Forward Architecture Flow Diagram
+  const flowEl = document.getElementById('remoteFlowWrap');
+  if (flowEl) {
+    flowEl.innerHTML = `
+      <div class="net-flow">
+        <div class="net-node">
+          <div class="cat-ico">${iconMarkup('solar-media', 'Server')}</div>
+          <div>
+            <div style="font-weight:800;font-size:14px;">Your Home Server</div>
+            <div style="font-size:11.5px;color:var(--muted);">${host} &middot; 0 open router ports</div>
+          </div>
+        </div>
+        <div class="net-arrow" style="color:${cfOn ? '#22c55e' : 'var(--dim)'};">
+          ${cfOn ? '&#128274; Encrypted QUIC &rarr;' : '&middot;&middot;&middot; Not Linked &middot;&middot;&middot;'}
+        </div>
+        <div class="net-node">
+          <div class="cat-ico">${iconMarkup('cloudflare', 'Cloudflare')}</div>
+          <div>
+            <div style="font-weight:800;font-size:14px;">Cloudflare Edge</div>
+            <div style="font-size:11.5px;color:var(--muted);">${cfOn ? (cfContainerUp ? 'Tunnel Active &amp; DDoS Shielded' : 'Token Saved — Deploy Tunnel') : 'Free Zero-Port-Forward Relay'}</div>
+          </div>
+        </div>
+        <div class="net-arrow" style="color:${cfOn ? '#22c55e' : 'var(--dim)'};">
+          ${cfOn ? 'HTTPS TLS 1.3 &rarr;' : '&middot;&middot;&middot; Local Wi-Fi Only &middot;&middot;&middot;'}
+        </div>
+        <div class="net-node">
+          <div class="cat-ico" style="color:var(--solar);font-weight:800;">&#127760;</div>
+          <div>
+            <div style="font-weight:800;font-size:14px;">${dom}</div>
+            <div style="font-size:11.5px;color:var(--muted);">${routes.length} published app URL${routes.length===1?'':'s'}</div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  // Cloudflare Tunnel Status + 1-Click Safe Public Publish Presets
+  if (!cfOn) {
+    document.getElementById('ingressStatusBox').innerHTML = `
+      <div class="empty" style="padding:22px;">
+        <h3>Home Wi-Fi Only</h3>
+        <p>Connect your free Cloudflare domain to stream movies, back up photos, and share requests anywhere — with zero router port forwarding.</p>
+        <button class="btn sm" onclick="openModal('modalCF')">Connect Cloudflare Tunnel</button>
+      </div>`;
+  } else {
+    const routedSubs = new Set(routes.map(r => (r.subdomain || '').toLowerCase()));
+    const presets = [];
+    if (installed.has('solar-media')) presets.push({ icon: 'solar-media', name: 'Solar Media', app: 'solar-media', sub: 'watch', target: `http://${host}:8097` });
+    if (installed.has('immich')) presets.push({ icon: 'immich', name: 'Immich Photos', app: 'immich', sub: 'photos', target: `http://${host}:2283` });
+    if (installed.has('solar-media-suite')) {
+      presets.push({ icon: 'seerr', name: 'Seerr Requests', app: 'seerr', sub: 'requests', target: `http://${host}:5055` });
+      presets.push({ icon: 'jellyfin', name: 'Jellyfin', app: 'jellyfin', sub: 'stream', target: `http://${host}:8096` });
+    }
+    if (installed.has('solar-home-life')) {
+      presets.push({ icon: 'mealie', name: 'Mealie Recipes', app: 'mealie', sub: 'recipes', target: `http://${host}:9925` });
+      presets.push({ icon: 'uptime-kuma', name: 'Status Page', app: 'uptime-kuma', sub: 'status', target: `http://${host}:3001` });
+    }
+    const presetHTML = presets.length ? `
+      <div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--dim);margin:14px 0 8px;">1-Click App Publishing (${dom})</div>
+      <div class="preset-grid">
+        ${presets.map(p => {
+          const live = routedSubs.has(p.sub);
+          return `
+            <div class="mini-launch" style="padding:10px 12px;">
+              <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                <div class="mini-ico">${iconMarkup(p.icon, p.name)}</div>
+                <div style="min-width:0;">
+                  <div class="mini-launch-title">${p.name}</div>
+                  <div class="mini-launch-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.sub}.${dom}</div>
+                </div>
+              </div>
+              ${live
+                ? `<a class="badge ok" href="https://${p.sub}.${dom}" target="_blank" rel="noopener" style="text-decoration:none;">Live &nearr;</a>`
+                : `<button class="btn xs" onclick="quickPublishPreset(this,'${p.app}','${p.sub}','${p.target}')">Publish</button>`}
+            </div>`;
+        }).join('')}
+      </div>` : '';
+
+    document.getElementById('ingressStatusBox').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;">
+        <div style="display:flex;align-items:center;gap:9px;"><span class="dot ok pulse"></span><strong style="font-size:16px;">${dom}</strong></div>
+        <span class="badge ok">${cfContainerUp ? 'Tunnel Running' : 'Ready'}</span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Tunnel <code>${ing.cloudflare.tunnel_name}</code> &middot; Admin tools (*arr / qBittorrent) stay private on LAN.</div>
+      ${!cfContainerUp ? `<button class="btn sm" onclick="deployCloudflared()">Start Cloudflare Tunnel Container</button>` : ''}
+      ${presetHTML}`;
+  }
+
+  // Published URLs Cards
+  document.getElementById('ingressRoutesBox').innerHTML = routes.length
+    ? `<div style="display:flex;flex-direction:column;gap:9px;">${routes.map(r => {
+        const fullUrl = `https://${r.subdomain}.${r.domain}`;
+        return `
+          <div class="mini-launch" style="padding:12px 14px;">
+            <div style="min-width:0;">
+              <a href="${fullUrl}" target="_blank" rel="noopener" style="font-weight:700;font-size:13.5px;color:var(--text);text-decoration:none;">${r.subdomain}.${r.domain} &nearr;</a>
+              <div style="font-family:monospace;font-size:11.5px;color:var(--muted);margin-top:3px;">&rarr; ${r.target}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <span class="badge info">${r.auth_mode || 'public'}</span>
+              <button class="btn ghost xs" onclick="copyText('${fullUrl}')">Copy</button>
+            </div>
+          </div>`;
+      }).join('')}</div>`
+    : `<div class="empty" style="padding:22px;"><h3>No Published App URLs Yet</h3><p>Click <strong>Publish</strong> on any app to the left to create an instant HTTPS URL on ${dom}.</p></div>`;
+
+  // Live VPN Shield Card on Remote Access Page
+  const vpnEl = document.getElementById('remoteVpnCardWrap');
+  if (vpnEl) {
+    const vLive = state.vpnLive && state.vpnLive.reachable;
+    const vSaved = state.vpnSaved && state.vpnSaved.configured;
+    const provName = (state.vpnSaved && state.vpnSaved.config && state.vpnSaved.config.provider_name) || 'Mullvad VPN';
+    vpnEl.innerHTML = `
+      <div class="card">
+        <div class="card-head">
+          <div style="display:flex;align-items:center;gap:11px;">
+            <div class="cat-ico">${iconMarkup('mullvad', 'VPN')}</div>
+            <div>
+              <div class="card-title">Download VPN Kill-Switch (${provName})</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:2px;">All qBittorrent traffic is strictly locked inside Gluetun WireGuard — zero IP leaks if the tunnel drops.</div>
+            </div>
+          </div>
+          <span class="badge ${vLive ? 'ok' : (vSaved ? 'warn' : 'info')}">${vLive ? 'Live & Protected' : (vSaved ? 'Armed' : 'Not Configured')}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding-top:10px;border-top:1px solid var(--border);">
+          <div style="font-size:13px;">
+            ${vLive
+              ? `Exit IP: <strong style="font-family:monospace;">${state.vpnLive.public_ip}</strong> &middot; Location: <strong>${state.vpnLive.city || ''} ${state.vpnLive.country || ''}</strong>`
+              : (vSaved ? `Saved WireGuard endpoint: <code>${state.vpnSaved.config.endpoint}</code>` : 'Upload a WireGuard config from Mullvad, ProtonVPN, or PIA to lock downloads.')}
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn ghost sm" onclick="document.getElementById('openMediaVpnBtn').click()">Configure VPN &amp; Auto-Wire</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  // 3-2-1 Backup Protection Score Card
+  const pools = tn.pools || [];
+  const snaps = tn.snapshots || [];
   const peers = state.peers || [];
+  const hasPool = pools.length > 0;
+  const hasSnaps = snaps.length > 0;
+  const hasOffsite = peers.length > 0;
+  const score = (hasPool ? 1 : 0) + (hasSnaps ? 1 : 0) + (hasOffsite ? 1 : 0);
+  const pct = Math.round((score / 3) * 100);
+  const scoreColor = score === 3 ? '#22c55e' : (score === 2 ? '#f59e0b' : '#3b82f6');
+  const ringOffset = (CIRC * (1 - pct / 100)).toFixed(2);
+  const scoreEl = document.getElementById('backupScoreWrap');
+  if (scoreEl) {
+    scoreEl.innerHTML = `
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:16px;">
+            <svg class="ring" style="width:68px;height:68px;" viewBox="0 0 64 64">
+              <circle class="track" cx="32" cy="32" r="25"/>
+              <circle class="fill" cx="32" cy="32" r="25" stroke="${scoreColor}" stroke-dasharray="157.08" stroke-dashoffset="${ringOffset}"/>
+            </svg>
+            <div>
+              <div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--dim);">3-2-1 Data Protection Score</div>
+              <div style="font-size:22px;font-weight:800;letter-spacing:-0.025em;margin-top:2px;">${score} of 3 Layers Protected</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:3px;">${score === 3 ? 'Drive redundancy, instant ZFS snapshots, and offsite buddy backup are all active.' : 'Complete all three layers below to protect against drive failure, accidental deletes, and house disasters.'}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${!hasSnaps ? `<button class="btn sm" onclick="openSnapModal()">+ Take First Snapshot</button>` : ''}
+            ${!hasOffsite ? `<button class="btn ghost sm" onclick="openModal('modalBuddy')">+ Pair Buddy Server</button>` : ''}
+          </div>
+        </div>
+        <div class="hero-pills" style="margin-top:16px;">
+          <div class="hero-pill" style="cursor:default;">
+            <span class="dot ${hasPool ? 'ok' : 'warn'}"></span>
+            <div><div class="hero-pill-label">Layer 1 · Drive Redundancy</div><div class="hero-pill-val">${hasPool ? `Pool '${pools[0].name}' Healthy` : 'No Pool Yet'}</div></div>
+          </div>
+          <div class="hero-pill" onclick="openSnapModal()">
+            <span class="dot ${hasSnaps ? 'ok' : 'warn'}"></span>
+            <div><div class="hero-pill-label">Layer 2 · Instant Rollback</div><div class="hero-pill-val">${hasSnaps ? `${snaps.length} ZFS Snapshot(s)` : 'Click to Take Snapshot'}</div></div>
+          </div>
+          <div class="hero-pill" onclick="openModal('modalBuddy')">
+            <span class="dot ${hasOffsite ? 'ok' : 'dim'}"></span>
+            <div><div class="hero-pill-label">Layer 3 · Offsite Buddy</div><div class="hero-pill-val">${hasOffsite ? `${peers.length} Buddy Connected` : 'Pair a Friend\'s Server'}</div></div>
+          </div>
+        </div>
+      </div>`;
+  }
+
   document.getElementById('buddyPeersBox').innerHTML = peers.length
-    ? `<table><thead><tr><th>Peer</th><th>Endpoint</th><th>Quota</th><th>Mode</th><th></th></tr></thead><tbody>${peers.map(p => `<tr><td><strong>${p.display_name}</strong></td><td style="font-family:monospace;color:var(--muted)">${p.endpoint}</td><td>${p.quota_given_gb} GB</td><td>${p.bandwidth_mode}</td><td style="text-align:right"><button class="btn danger sm" onclick="deletePeer('${p.id}')">Remove</button></td></tr>`).join('')}</tbody></table>`
-    : `<div class="empty" style="padding:20px;"><h3>No Buddy Paired</h3><p>Pair another SolarOS node over WireGuard/Tailscale for AES-256 encrypted offsite backups.</p><button class="btn sm" onclick="openModal('modalBuddy')">+ Pair Buddy</button></div>`;
+    ? `<div style="display:flex;flex-direction:column;gap:9px;">${peers.map(p => `
+        <div class="mini-launch" style="padding:12px 14px;">
+          <div>
+            <strong>${p.display_name}</strong>
+            <div style="font-family:monospace;font-size:11.5px;color:var(--muted);margin-top:2px;">${p.endpoint} &middot; ${p.quota_given_gb} GB &middot; ${p.bandwidth_mode}</div>
+          </div>
+          <button class="btn danger xs" onclick="deletePeer('${p.id}')">Remove</button>
+        </div>`).join('')}</div>`
+    : `<div class="empty" style="padding:22px;"><h3>No Buddy Paired Yet</h3><p>Swap encrypted backup space with a friend or family member over WireGuard/Tailscale — they can never read your files.</p><button class="btn sm" onclick="openModal('modalBuddy')">+ Pair Buddy</button></div>`;
 }
 
 function renderTasks() {
@@ -515,15 +1167,11 @@ function renderHome() {
   const alerts = (tn.alerts || []).filter(a => !a.dismissed && a.level === 'CRITICAL');
   const eyebrow = document.getElementById('heroEyebrow');
   if (alerts.length > 0) {
-    eyebrow.style.color = '#fca5a5';
-    eyebrow.style.background = 'rgba(239,68,68,0.14)';
-    eyebrow.style.borderColor = 'rgba(239,68,68,0.32)';
+    eyebrow.className = 'hero-eyebrow err';
     eyebrow.innerHTML = `<span class="dot err"></span> ${alerts.length} System Alert(s) Need Attention`;
   } else {
-    eyebrow.style.color = '#4ade80';
-    eyebrow.style.background = 'rgba(34,197,94,0.12)';
-    eyebrow.style.borderColor = 'rgba(34,197,94,0.25)';
-    eyebrow.innerHTML = `<span class="dot ok"></span> All Systems Healthy`;
+    eyebrow.className = 'hero-eyebrow ok';
+    eyebrow.innerHTML = `<span class="dot ok pulse"></span> All Systems Healthy`;
   }
 
   const runningAppsCount = (tn.apps || []).length;
@@ -566,16 +1214,24 @@ function renderHome() {
   // Hero Pill 3: Storage
   const sVal = document.getElementById('heroStoreVal');
   const sSub = document.getElementById('heroStoreSub');
+  const sBar = document.getElementById('heroStoreBar');
   if (pools.length > 0) {
     const p0 = pools[0];
+    const pct = p0.size > 0 ? Math.min(100, (p0.allocated / p0.size) * 100) : 0;
     sVal.textContent = `${p0.name} · ${p0.healthy ? 'Healthy' : p0.status}`;
     sSub.textContent = `${fmtBytes(p0.allocated)} used · ${fmtBytes(p0.free)} free`;
+    if (sBar) {
+      sBar.style.width = Math.max(3, pct).toFixed(1) + '%';
+      sBar.style.background = pct > 90 ? '#ef4444' : (pct > 75 ? '#f59e0b' : 'linear-gradient(90deg,var(--solar),#22c55e)');
+    }
   } else if ((tn.unused_disks || []).length > 0) {
     sVal.textContent = `${tn.unused_disks.length} New Drive(s) Ready`;
     sSub.textContent = 'Click Setup Wizard to create pool';
+    if (sBar) sBar.style.width = '0%';
   } else {
     sVal.textContent = 'No Storage Pool Yet';
     sSub.textContent = 'Add data drives to unlock storage';
+    if (sBar) sBar.style.width = '0%';
   }
 
   // Big Everyday App Launcher Cards (dynamically built from real installed TrueNAS apps!)
@@ -772,6 +1428,31 @@ window.forceReindex = async (shareId) => {
 
 // Actions exposed to onclick
 window.setCategory = c => { state.category = c; renderCatalog(); };
+window.setAppQuery = q => {
+  state.appQuery = q;
+  const focused = document.activeElement && document.activeElement.id === 'appInlineFilter';
+  const pos = focused ? document.activeElement.selectionStart : null;
+  renderCatalog();
+  if (focused) {
+    const inp = document.getElementById('appInlineFilter');
+    if (inp) { inp.focus(); if (pos !== null) inp.setSelectionRange(pos, pos); }
+  }
+};
+window.quickPublishPreset = async (btn, app, sub, target) => {
+  await withBusy(btn, 'Publishing...', async () => {
+    const r = await apiAction('/api/v1/ingress/routes', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ app_id: app, subdomain: sub, target, auth_mode: 'none' })
+    }, `Published https://${sub}.${(state.ingress && state.ingress.cloudflare && state.ingress.cloudflare.domain) || ''}!`);
+    if (r.ok) await refreshAll();
+  });
+};
+window.deleteShareSafe = async (id, name, usedBy) => {
+  const warn = `Remove shared folder "${name}"?\n\nUsed by: ${usedBy}\n\nNote: This unshares the folder on your network — your files on the ZFS pool remain safe.`;
+  if (!confirm(warn)) return;
+  await apiAction(`/api/v1/truenas/shares/${id}`, { method: 'DELETE' }, `Removed shared folder "${name}"`);
+  await refreshAll();
+};
 window.tnAppAct = async (name, action) => {
   if (action === 'delete' && !confirm(`Delete app '${name}'? (Your ZFS data folders in /mnt/.../solar stay safe.)`)) return;
   toast(`Running ${action} on ${name}...`, 'info');
@@ -1008,14 +1689,6 @@ document.getElementById('homeAutoToggle').addEventListener('click', () => {
   state.autoOpen = !state.autoOpen;
   document.getElementById('homeAutoGrid').classList.toggle('open', state.autoOpen);
   document.getElementById('homeAutoChevron').innerHTML = state.autoOpen ? 'Hide &#9652;' : 'Show &#9662;';
-});
-document.getElementById('globalSearch').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && e.target.value.trim()) {
-    const q = e.target.value.trim();
-    switchView('ai');
-    document.getElementById('aiQueryInput').value = q;
-    document.getElementById('aiSearchBtn').click();
-  }
 });
 document.getElementById('truenasPill').addEventListener('click', () => {
   if (state.truenas.connected) switchView('storage');
@@ -1310,7 +1983,6 @@ document.getElementById('storageRefreshBtn').addEventListener('click', (e) => wi
   await refreshAll();
   toast('Drives & storage pools rescanned', 'ok');
 }));
-document.getElementById('globalSearch').addEventListener('input', renderCatalog);
 
 // Authentication & First-Boot Setup Flow
 function renderAuthOverlay() {

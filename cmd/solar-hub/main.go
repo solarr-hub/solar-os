@@ -244,7 +244,35 @@ func main() {
 
 	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.9.6"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "1.0.0"})
+	})
+
+	mux.HandleFunc("POST /api/v1/profile", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerName string `json:"server_name"`
+			Timezone   string `json:"timezone"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		var cur struct {
+			ServerName string `json:"server_name"`
+			Timezone   string `json:"timezone"`
+		}
+		_, _ = sqlDB.GetSetting("server_profile", &cur)
+		if s := strings.TrimSpace(req.ServerName); s != "" {
+			cur.ServerName = s
+		}
+		if tz := strings.TrimSpace(req.Timezone); tz != "" {
+			cur.Timezone = tz
+		}
+		if cur.Timezone == "" {
+			cur.Timezone = "America/Los_Angeles"
+		}
+		_ = sqlDB.SetSetting("server_profile", cur)
+		taskLog.Record(hostname, "Updated server profile", tasks.StatusOK, cur.ServerName)
+		writeJSON(w, http.StatusOK, cur)
 	})
 
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {

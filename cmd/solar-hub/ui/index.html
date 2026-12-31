@@ -21,12 +21,21 @@
       </div>
 
       <div class="search-wrap">
-        <svg class="s-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="globalSearch" type="text" placeholder="Search apps, games, or press Enter for AI File Search..." />
-        <kbd>Ctrl K</kbd>
+        <button type="button" class="search-trigger" id="globalSearch">
+          <svg class="s-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>Jump to any app, view, action, or AI Search...</span>
+          <kbd>Ctrl K</kbd>
+        </button>
       </div>
 
       <div class="topbar-right">
+        <div class="accent-dots" title="Theme Accent">
+          <button type="button" class="accent-dot active" data-accent="amber" style="background:#f59e0b;color:#f59e0b;"></button>
+          <button type="button" class="accent-dot" data-accent="blue" style="background:#3b82f6;color:#3b82f6;"></button>
+          <button type="button" class="accent-dot" data-accent="emerald" style="background:#10b981;color:#10b981;"></button>
+          <button type="button" class="accent-dot" data-accent="violet" style="background:#a855f7;color:#a855f7;"></button>
+        </div>
+        <button class="btn ghost sm" id="themeToggleBtn" title="Switch Light / Dark Mode">&#9790;</button>
         <button class="conn-pill" id="truenasPill" title="Server Storage Status">
           <span class="dot dim" id="tnDot"></span>
           <span id="tnPillLabel">Online</span>
@@ -99,8 +108,11 @@
           <div class="hero-banner">
             <div class="hero-top">
               <div>
-                <div class="hero-eyebrow" id="heroEyebrow"><span class="dot ok"></span> All Systems Ready</div>
-                <h1 class="hero-title" id="summaryTitle">Welcome Home</h1>
+                <div class="hero-eyebrow ok" id="heroEyebrow"><span class="dot ok pulse"></span> All Systems Healthy</div>
+                <div class="hero-title-row">
+                  <h1 class="hero-title" id="summaryTitle">Welcome Home</h1>
+                  <button type="button" class="rename-btn" id="renameServerBtn" title="Rename your server">Rename</button>
+                </div>
                 <div class="hero-sub" id="heroSubtitle">Loading your server status...</div>
               </div>
               <div class="page-actions">
@@ -111,8 +123,8 @@
 
             <div class="hero-pills">
               <button type="button" class="hero-pill" id="heroVpnPill">
-                <div class="hero-pill-ico" style="background:rgba(34,197,94,0.16);color:#4ade80;">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                <div class="hero-pill-ico" style="background:rgba(34,197,94,0.14);border:1px solid rgba(34,197,94,0.28);">
+                  <img src="/ui/icons/mullvad.svg" alt="VPN" />
                 </div>
                 <div style="min-width:0;">
                   <div class="hero-pill-label">VPN Shield</div>
@@ -122,8 +134,8 @@
               </button>
 
               <button type="button" class="hero-pill" id="heroRemotePill">
-                <div class="hero-pill-ico" style="background:rgba(59,130,246,0.16);color:#60a5fa;">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                <div class="hero-pill-ico" style="background:rgba(59,130,246,0.14);border:1px solid rgba(59,130,246,0.28);">
+                  <img src="/ui/icons/cloudflare.svg" alt="Remote Access" />
                 </div>
                 <div style="min-width:0;">
                   <div class="hero-pill-label">Remote Access</div>
@@ -133,13 +145,14 @@
               </button>
 
               <button type="button" class="hero-pill" id="heroStoragePill">
-                <div class="hero-pill-ico" style="background:rgba(245,158,11,0.16);color:#fbbf24;">
+                <div class="hero-pill-ico" style="background:var(--solar-soft);border:1px solid rgba(245,158,11,0.3);color:var(--solar);">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
                 </div>
                 <div style="min-width:0;flex:1;">
                   <div class="hero-pill-label">Storage</div>
                   <div class="hero-pill-val" id="heroStoreVal">Checking drives...</div>
                   <div class="hero-pill-sub" id="heroStoreSub">--</div>
+                  <div class="bar-track" style="margin-top:6px;height:5px;"><div class="bar-fill" id="heroStoreBar" style="width:0%;"></div></div>
                 </div>
               </button>
             </div>
@@ -276,12 +289,23 @@
               <button class="btn sm" id="openAddAIShareBtn">+ Index Folder</button>
             </div>
           </div>
-          <div class="card" style="margin-bottom:14px;">
-            <div style="display:flex;gap:8px;margin-bottom:10px;">
-              <input id="aiQueryInput" type="text" placeholder="Search indexed documents, notes, photos, or files in plain English..." style="flex:1;background:var(--input);border:1px solid var(--border-strong);color:var(--text);border-radius:10px;padding:10px 13px;font-size:13.5px;" />
+          <div class="ai-hero">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+              <div>
+                <div style="font-size:18px;font-weight:800;letter-spacing:-0.02em;">Ask your server anything — 100% private &amp; offline</div>
+                <div id="aiStatusLine" style="font-size:12.5px;color:var(--muted);margin-top:4px;">Checking local AI indexer...</div>
+              </div>
+              <span class="badge ok">Zero Cloud Uploads</span>
+            </div>
+            <div class="ai-search-bar">
+              <input id="aiQueryInput" type="text" placeholder="Search documents, notes, receipts, photos, or media in plain English..." />
               <button class="btn" id="aiSearchBtn">Search</button>
             </div>
-            <div id="aiStatusLine" style="font-size:12.5px;color:var(--muted);">Checking local AI indexer...</div>
+            <div class="filter-bar" style="margin:12px 0 0;">
+              <button type="button" class="chip" onclick="document.getElementById('aiDupsBtn').click()">Find duplicate files</button>
+              <button type="button" class="chip" onclick="forceReindex('documents')">Scan Documents now</button>
+              <button type="button" class="chip" onclick="forceReindex('photos')">Scan Photos now</button>
+            </div>
           </div>
           <div id="aiSharesWrap" style="margin-bottom:14px;"></div>
           <div id="aiResultsWrap"></div>
@@ -290,15 +314,16 @@
         <!-- REMOTE ACCESS -->
         <section id="view-network" class="view">
           <div class="page-head">
-            <h1>Remote Access &amp; Domains</h1>
+            <h1>Remote Access &amp; VPN Shield</h1>
             <div class="page-actions">
-              <button class="btn ghost sm" id="openAddRouteBtn">+ Publish App</button>
+              <button class="btn ghost sm" id="openAddRouteBtn">+ Custom Route</button>
               <button class="btn sm" id="openCfModalBtn">Connect Cloudflare Tunnel</button>
             </div>
           </div>
-          <div class="grid-2">
+          <div id="remoteFlowWrap"></div>
+          <div class="grid-2" style="margin-bottom:14px;">
             <div class="card">
-              <div class="card-head"><div class="card-title">Cloudflare Tunnel</div></div>
+              <div class="card-head"><div class="card-title">Cloudflare Tunnel &amp; Quick Publish</div></div>
               <div id="ingressStatusBox"></div>
             </div>
             <div class="card">
@@ -306,6 +331,7 @@
               <div id="ingressRoutesBox"></div>
             </div>
           </div>
+          <div id="remoteVpnCardWrap"></div>
         </section>
 
         <!-- BACKUPS -->
@@ -317,16 +343,18 @@
               <button class="btn sm" id="openSeedModalBtn">Export Solar Seed</button>
             </div>
           </div>
+          <div id="backupScoreWrap" style="margin-bottom:14px;"></div>
           <div class="grid-2">
             <div class="card">
               <div class="card-head"><div class="card-title">Buddy Backup Peers</div></div>
               <div id="buddyPeersBox"></div>
             </div>
             <div class="card">
-              <div class="card-head"><div class="card-title">Solar Seed Recovery</div></div>
+              <div class="card-head"><div class="card-title">Solar Seed Recovery Kit</div></div>
               <div style="color:var(--muted);font-size:13px;line-height:1.55;">
-                Exports an Argon2id + AES-256-GCM encrypted <code>solar-seed.enc</code> snapshot and printable recovery sheet.
+                Exports an Argon2id + AES-256-GCM encrypted <code>solar-seed.enc</code> snapshot and printable recovery sheet so you can rebuild your entire server from scratch in minutes.
               </div>
+              <div style="margin-top:14px;"><button class="btn sm" onclick="openModal('modalSeed')">Encrypt &amp; Download Recovery Kit</button></div>
               <div id="seedOutputBox" class="codebox" style="display:none;"></div>
             </div>
           </div>
@@ -728,6 +756,27 @@
       <div class="wiz-foot" id="wizFoot"></div>
     </div>
   </div>
+
+  <!-- Raycast-Style Command Palette (Ctrl+K) -->
+  <div class="cmd-backdrop" id="cmdPalette">
+    <div class="cmd-box">
+      <div class="cmd-input-row">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--solar);flex-shrink:0;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="cmdInput" type="text" placeholder="Type an app, page, action, or search your files..." autocomplete="off" />
+        <kbd style="background:rgba(148,163,184,0.12);border:1px solid var(--border);border-radius:6px;padding:2px 6px;font-size:10px;color:var(--muted);">ESC</kbd>
+      </div>
+      <div class="cmd-list" id="cmdList"></div>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Navigation Dock -->
+  <nav class="mobile-dock" id="mobileDock">
+    <button type="button" class="active" data-view="summary">Home</button>
+    <button type="button" data-view="apps">Apps</button>
+    <button type="button" data-view="folders">Folders</button>
+    <button type="button" data-view="storage">Storage</button>
+    <button type="button" data-view="health">System</button>
+  </nav>
 
   <div class="live-job-bar" id="liveJobBar" title="Click to view Activity log">
     <span class="spinner"></span>

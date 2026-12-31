@@ -88,21 +88,29 @@ type AppContainer struct {
 }
 
 type Pool struct {
-	ID      int    `json:"id"`
-	Name    string `json:"name"`
-	GUID    string `json:"guid"`
-	Status  string `json:"status"`
-	Healthy bool   `json:"healthy"`
-	Size    uint64 `json:"size"`
-	Alloc   uint64 `json:"allocated"`
-	Free    uint64 `json:"free"`
+	ID       int             `json:"id"`
+	Name     string          `json:"name"`
+	GUID     string          `json:"guid"`
+	Status   string          `json:"status"`
+	Healthy  bool            `json:"healthy"`
+	Size     uint64          `json:"size"`
+	Alloc    uint64          `json:"allocated"`
+	Free     uint64          `json:"free"`
+	Topology json.RawMessage `json:"topology,omitempty"`
+}
+
+type ZFSPropValue struct {
+	Parsed uint64 `json:"parsed"`
+	Value  string `json:"value,omitempty"`
 }
 
 type Dataset struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Pool       string `json:"pool"`
-	Mountpoint string `json:"mountpoint"`
+	ID         string        `json:"id"`
+	Name       string        `json:"name"`
+	Pool       string        `json:"pool"`
+	Mountpoint string        `json:"mountpoint"`
+	Used       *ZFSPropValue `json:"used,omitempty"`
+	Available  *ZFSPropValue `json:"available,omitempty"`
 }
 
 type SMBShare struct {
@@ -490,9 +498,27 @@ func (c *Client) FetchSnapshot(ctx context.Context) Snapshot {
 		snap.Error = err.Error()
 		return snap
 	}
-	_ = c.Call(ctx, "disk.query", nil, &snap.Disks)
+	diskOpts := []any{[]any{}, map[string]any{"extra": map[string]any{"pools": true}}}
+	if err := c.Call(ctx, "disk.query", diskOpts, &snap.Disks); err != nil {
+		_ = c.Call(ctx, "disk.query", nil, &snap.Disks)
+	}
 	_ = c.Call(ctx, "disk.get_unused", nil, &snap.UnusedDisks)
 	_ = c.Call(ctx, "pool.query", nil, &snap.Pools)
+	// Fallback: map pool membership from pool topology JSON if TrueNAS omitted disk.pool
+	if len(snap.Pools) > 0 && len(snap.Disks) > 0 {
+		for i := range snap.Disks {
+			if snap.Disks[i].Pool != "" || snap.Disks[i].Name == "" {
+				continue
+			}
+			needle := `"` + snap.Disks[i].Name + `"`
+			for _, p := range snap.Pools {
+				if len(p.Topology) > 0 && strings.Contains(string(p.Topology), needle) {
+					snap.Disks[i].Pool = p.Name
+					break
+				}
+			}
+		}
+	}
 	_ = c.Call(ctx, "pool.dataset.query", nil, &snap.Datasets)
 	_ = c.Call(ctx, "sharing.smb.query", nil, &snap.Shares)
 	_ = c.Call(ctx, "app.query", nil, &snap.Apps)

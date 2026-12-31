@@ -56,6 +56,7 @@ func CuratedVMTemplates() []VMTemplate {
 		{ID: "ubuntu", Name: "Ubuntu 24.04 LTS", Category: "server", ProvisionType: "cloud-image", RequireUEFI: true, DefaultCPUs: 2, DefaultRAMMB: 4096, DefaultDiskGB: 32, Description: "Instant cloud-init Ubuntu VM for dev and testing."},
 		{ID: "windows11", Name: "Windows 11 Pro (Auto VirtIO + TPM 2.0)", Category: "desktop", ProvisionType: "unattended-iso", RequireUEFI: true, RequireTPM: true, DefaultCPUs: 6, DefaultRAMMB: 16384, DefaultDiskGB: 100, Description: "Slipstreamed VirtIO storage/network drivers + virtual TPM 2.0 + RDP/Sunshine ready."},
 		{ID: "haos", Name: "Home Assistant OS", Category: "appliance", ProvisionType: "cloud-image", RequireUEFI: true, DefaultCPUs: 2, DefaultRAMMB: 4096, DefaultDiskGB: 32, Description: "Full supervised Home Assistant appliance with 1-click USB Zigbee/Z-Wave passthrough."},
+		{ID: "custom-iso", Name: "Custom ISO (Any OS)", Category: "custom", ProvisionType: "custom-iso", RequireUEFI: true, DefaultCPUs: 4, DefaultRAMMB: 8192, DefaultDiskGB: 64, Description: "Boot any Linux, BSD, or Windows ISO URL with automatic VirtIO & UEFI/TPM 2.0 detection."},
 	}
 }
 
