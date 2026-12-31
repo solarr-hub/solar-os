@@ -17,7 +17,7 @@ import (
 
 // Config holds connection settings for a live TrueNAS SCALE node (24.10+ / 25.04+ JSON-RPC 2.0 WebSocket API).
 type Config struct {
-	Host               string `json:"host"` // e.g. https://192.168.1.50 or 192.168.1.50
+	Host               string `json:"host"` // e.g. https://192.168.1.50 or 127.0.0.1
 	APIKey             string `json:"api_key"`
 	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
 }
@@ -100,6 +100,26 @@ type UpdateInfo struct {
 	Version string `json:"version,omitempty"`
 }
 
+// JobProgress represents the progress sub-object of a TrueNAS SCALE middleware job.
+type JobProgress struct {
+	Percent     float64 `json:"percent"`
+	Description string  `json:"description"`
+}
+
+// Job represents an asynchronous TrueNAS SCALE job returned by core.get_jobs.
+type Job struct {
+	ID          int             `json:"id"`
+	Method      string          `json:"method"`
+	State       string          `json:"state"` // WAITING | RUNNING | SUCCESS | FAILED | ABORTED
+	Progress    JobProgress     `json:"progress"`
+	Result      json.RawMessage `json:"result,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	LogsExcerpt string          `json:"logs_excerpt,omitempty"`
+}
+
+// ProgressFunc receives live progress updates while polling an asynchronous TrueNAS job.
+type ProgressFunc func(Job)
+
 // Snapshot aggregates live state fetched directly from a connected TrueNAS SCALE instance.
 type Snapshot struct {
 	Connected   bool           `json:"connected"`
@@ -119,15 +139,19 @@ type Snapshot struct {
 
 // Client speaks TrueNAS SCALE's official JSON-RPC 2.0 WebSocket protocol (/api/current).
 type Client struct {
-	cfg    Config
-	mu     sync.Mutex
-	conn   *websocket.Conn
-	reqID  atomic.Uint64
-	authed bool
+	cfg          Config
+	mu           sync.Mutex
+	conn         *websocket.Conn
+	reqID        atomic.Uint64
+	authed       bool
+	PollInterval time.Duration
 }
 
 func NewClient(cfg Config) *Client {
-	return &Client{cfg: cfg}
+	return &Client{
+		cfg:          cfg,
+		PollInterval: 500 * time.Millisecond,
+	}
 }
 
 func (c *Client) Config() Config {
@@ -268,6 +292,9 @@ func (c *Client) callLocked(ctx context.Context, method string, params any, out 
 			Error  *struct {
 				Code    int    `json:"code"`
 				Message string `json:"message"`
+				Data    *struct {
+					Reason string `json:"reason"`
+				} `json:"data,omitempty"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(msg, &env); err != nil {
@@ -277,13 +304,117 @@ func (c *Client) callLocked(ctx context.Context, method string, params any, out 
 			continue
 		}
 		if env.Error != nil {
-			return fmt.Errorf("TrueNAS RPC %s error %d: %s", method, env.Error.Code, env.Error.Message)
+			detail := env.Error.Message
+			if env.Error.Data != nil && env.Error.Data.Reason != "" && !strings.Contains(detail, env.Error.Data.Reason) {
+				detail = detail + ": " + env.Error.Data.Reason
+			}
+			return fmt.Errorf("TrueNAS RPC %s error %d: %s", method, env.Error.Code, detail)
 		}
 		if out != nil && len(env.Result) > 0 {
 			return json.Unmarshal(env.Result, out)
 		}
 		return nil
 	}
+}
+
+// GetJob fetches the live state and progress of a single TrueNAS SCALE middleware job via core.get_jobs.
+func (c *Client) GetJob(ctx context.Context, jobID int) (Job, error) {
+	var jobs []Job
+	filters := []any{[]any{"id", "=", jobID}}
+	if err := c.Call(ctx, "core.get_jobs", []any{filters}, &jobs); err != nil {
+		return Job{}, err
+	}
+	if len(jobs) == 0 {
+		return Job{}, fmt.Errorf("TrueNAS job #%d not found", jobID)
+	}
+	return jobs[0], nil
+}
+
+// ListJobs fetches recent TrueNAS SCALE background jobs via core.get_jobs.
+func (c *Client) ListJobs(ctx context.Context, limit int) ([]Job, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	var jobs []Job
+	opts := map[string]any{
+		"order_by": []string{"-id"},
+		"limit":    limit,
+	}
+	if err := c.Call(ctx, "core.get_jobs", []any{[]any{}, opts}, &jobs); err != nil {
+		return nil, err
+	}
+	if jobs == nil {
+		jobs = []Job{}
+	}
+	return jobs, nil
+}
+
+// WaitJob polls core.get_jobs until jobID finishes with SUCCESS, FAILED, or ABORTED.
+func (c *Client) WaitJob(ctx context.Context, jobID int, onProgress ProgressFunc) (Job, error) {
+	interval := c.PollInterval
+	if interval <= 0 {
+		interval = 500 * time.Millisecond
+	}
+	var lastPct float64 = -1
+	var lastDesc string
+
+	for {
+		job, err := c.GetJob(ctx, jobID)
+		if err != nil {
+			return Job{}, err
+		}
+		if onProgress != nil && (job.Progress.Percent != lastPct || job.Progress.Description != lastDesc) {
+			lastPct = job.Progress.Percent
+			lastDesc = job.Progress.Description
+			onProgress(job)
+		}
+		switch strings.ToUpper(job.State) {
+		case "SUCCESS":
+			return job, nil
+		case "FAILED", "ABORTED":
+			msg := strings.TrimSpace(job.Error)
+			if msg == "" {
+				msg = strings.TrimSpace(job.LogsExcerpt)
+			}
+			if msg == "" {
+				msg = fmt.Sprintf("job #%d ended in state %s", jobID, job.State)
+			}
+			return job, fmt.Errorf("TrueNAS job #%d (%s) %s: %s", jobID, job.Method, job.State, msg)
+		}
+
+		select {
+		case <-ctx.Done():
+			return job, fmt.Errorf("timed out waiting for TrueNAS job #%d: %w", jobID, ctx.Err())
+		case <-time.After(interval):
+		}
+	}
+}
+
+// CallJob invokes an asynchronous TrueNAS @job RPC method and waits until completion via core.get_jobs.
+// If the server returns a synchronous non-integer result, it returns immediately as SUCCESS.
+func (c *Client) CallJob(ctx context.Context, method string, params any, onProgress ProgressFunc) (Job, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, method, params, &raw); err != nil {
+		return Job{}, err
+	}
+	var jobID int
+	if err := json.Unmarshal(raw, &jobID); err == nil && jobID > 0 {
+		return c.WaitJob(ctx, jobID, onProgress)
+	}
+	return Job{Method: method, State: "SUCCESS", Result: raw}, nil
+}
+
+// StartJob invokes a long-running TrueNAS @job RPC method (such as pool scrub) and returns its job ID immediately.
+func (c *Client) StartJob(ctx context.Context, method string, params any) (int, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, method, params, &raw); err != nil {
+		return 0, err
+	}
+	var jobID int
+	if err := json.Unmarshal(raw, &jobID); err == nil && jobID > 0 {
+		return jobID, nil
+	}
+	return 0, nil
 }
 
 // FetchSnapshot queries live system info, disks, unused disks, pools, datasets, shares, apps, VMs, and alerts.
@@ -322,8 +453,8 @@ func (c *Client) FetchSnapshot(ctx context.Context) Snapshot {
 	return snap
 }
 
-// CreatePool creates a real OpenZFS pool on TrueNAS SCALE (topology: STRIPE | MIRROR | RAIDZ1 | RAIDZ2).
-func (c *Client) CreatePool(ctx context.Context, name, topology string, diskNames []string) error {
+// CreatePool creates a real OpenZFS pool on TrueNAS SCALE (topology: STRIPE | MIRROR | RAIDZ1 | RAIDZ2) and waits for completion.
+func (c *Client) CreatePool(ctx context.Context, name, topology string, diskNames []string, onProgress ...ProgressFunc) error {
 	if strings.TrimSpace(name) == "" || len(diskNames) == 0 {
 		return errors.New("pool name and at least one disk are required")
 	}
@@ -341,11 +472,25 @@ func (c *Client) CreatePool(ctx context.Context, name, topology string, diskName
 			},
 		},
 	}
-	return c.Call(ctx, "pool.create", []any{payload}, nil)
+	var cb ProgressFunc
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
+	_, err := c.CallJob(ctx, "pool.create", []any{payload}, cb)
+	return err
 }
 
-func (c *Client) ScrubPool(ctx context.Context, poolID int) error {
-	return c.Call(ctx, "pool.scrub", []any{poolID, "START"}, nil)
+// ScrubPool starts an asynchronous ZFS scrub on TrueNAS SCALE and returns the TrueNAS job ID immediately.
+func (c *Client) ScrubPool(ctx context.Context, poolID int) (int, error) {
+	return c.StartJob(ctx, "pool.scrub", []any{poolID, "START"})
+}
+
+// ScrubPoolByName starts a ZFS scrub using TrueNAS 25.04+'s pool.scrub.scrub(name, action) method.
+func (c *Client) ScrubPoolByName(ctx context.Context, poolName string) (int, error) {
+	if strings.TrimSpace(poolName) == "" {
+		return 0, errors.New("pool name is required")
+	}
+	return c.StartJob(ctx, "pool.scrub.scrub", []any{poolName, "START"})
 }
 
 // CreateDataset creates a real ZFS dataset (e.g. "tank/solar/data") with LZ4 compression.
@@ -400,36 +545,49 @@ func (c *Client) DeleteSMBShare(ctx context.Context, id int) error {
 	return c.Call(ctx, "sharing.smb.delete", []any{id}, nil)
 }
 
-// DeployComposeApp deploys any Docker Compose YAML onto TrueNAS SCALE 24.10+ / 25.04+ as a native Custom App.
-func (c *Client) DeployComposeApp(ctx context.Context, appName, composeYAML string) error {
+// DeployComposeApp deploys any Docker Compose YAML onto TrueNAS SCALE 24.10+ / 25.04+ as a native Custom App and waits for the job.
+func (c *Client) DeployComposeApp(ctx context.Context, appName, composeYAML string, onProgress ...ProgressFunc) error {
 	name := strings.ToLower(strings.TrimSpace(appName))
 	if name == "" || strings.TrimSpace(composeYAML) == "" {
 		return errors.New("app name and compose YAML are required")
 	}
-	return c.Call(ctx, "app.create", []any{map[string]any{
+	var cb ProgressFunc
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
+	_, err := c.CallJob(ctx, "app.create", []any{map[string]any{
 		"app_name":                     name,
 		"custom_app":                   true,
 		"custom_compose_config_string": composeYAML,
-	}}, nil)
+	}}, cb)
+	return err
 }
 
-func (c *Client) AppAction(ctx context.Context, appName, action string) error {
+func (c *Client) AppAction(ctx context.Context, appName, action string, onProgress ...ProgressFunc) error {
+	var cb ProgressFunc
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
 	switch action {
 	case "start":
-		return c.Call(ctx, "app.start", []any{appName}, nil)
+		_, err := c.CallJob(ctx, "app.start", []any{appName}, cb)
+		return err
 	case "stop":
-		return c.Call(ctx, "app.stop", []any{appName}, nil)
+		_, err := c.CallJob(ctx, "app.stop", []any{appName}, cb)
+		return err
 	case "upgrade":
-		return c.Call(ctx, "app.upgrade", []any{appName}, nil)
+		_, err := c.CallJob(ctx, "app.upgrade", []any{appName, map[string]any{}}, cb)
+		return err
 	case "delete":
-		return c.Call(ctx, "app.delete", []any{appName}, nil)
+		_, err := c.CallJob(ctx, "app.delete", []any{appName, map[string]any{}}, cb)
+		return err
 	default:
 		return fmt.Errorf("unsupported app action: %s", action)
 	}
 }
 
-// CreateInstance deploys a real Incus VM or system container on TrueNAS SCALE 25.04+.
-func (c *Client) CreateInstance(ctx context.Context, name, instanceType, image string, cpus int, memoryBytes uint64) error {
+// CreateInstance deploys a real Incus VM or system container on TrueNAS SCALE 25.04+ and waits for completion.
+func (c *Client) CreateInstance(ctx context.Context, name, instanceType, image string, cpus int, memoryBytes uint64, onProgress ...ProgressFunc) error {
 	if strings.TrimSpace(name) == "" {
 		return errors.New("instance name is required")
 	}
@@ -437,26 +595,39 @@ func (c *Client) CreateInstance(ctx context.Context, name, instanceType, image s
 	if itype == "" {
 		itype = "VM"
 	}
-	return c.Call(ctx, "virt.instance.create", []any{map[string]any{
+	var cb ProgressFunc
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
+	_, err := c.CallJob(ctx, "virt.instance.create", []any{map[string]any{
 		"name":      name,
 		"type":      itype,
 		"image":     image,
 		"cpu":       fmt.Sprintf("%d", cpus),
 		"memory":    memoryBytes,
 		"autostart": false,
-	}}, nil)
+	}}, cb)
+	return err
 }
 
-func (c *Client) InstanceAction(ctx context.Context, instanceID, action string) error {
+func (c *Client) InstanceAction(ctx context.Context, instanceID, action string, onProgress ...ProgressFunc) error {
+	var cb ProgressFunc
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
 	switch action {
 	case "start":
-		return c.Call(ctx, "virt.instance.start", []any{instanceID}, nil)
+		_, err := c.CallJob(ctx, "virt.instance.start", []any{instanceID}, cb)
+		return err
 	case "stop":
-		return c.Call(ctx, "virt.instance.stop", []any{instanceID}, nil)
+		_, err := c.CallJob(ctx, "virt.instance.stop", []any{instanceID, map[string]any{"timeout": 30, "force": false}}, cb)
+		return err
 	case "restart":
-		return c.Call(ctx, "virt.instance.restart", []any{instanceID}, nil)
+		_, err := c.CallJob(ctx, "virt.instance.restart", []any{instanceID, map[string]any{"timeout": 30, "force": false}}, cb)
+		return err
 	case "delete":
-		return c.Call(ctx, "virt.instance.delete", []any{instanceID}, nil)
+		_, err := c.CallJob(ctx, "virt.instance.delete", []any{instanceID}, cb)
+		return err
 	default:
 		return fmt.Errorf("unsupported VM/container action: %s", action)
 	}

@@ -59,6 +59,19 @@ func (l *Log) Start(node, action string) string {
 	return id
 }
 
+func (l *Log) Update(id string, output string) {
+	now := time.Now().UTC()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := range l.items {
+		if l.items[i].ID == id {
+			l.items[i].DurationMs = now.Sub(l.items[i].StartedAt).Milliseconds()
+			l.items[i].Output = output
+			return
+		}
+	}
+}
+
 func (l *Log) Finish(id string, status Status, output string) {
 	now := time.Now().UTC()
 	l.mu.Lock()

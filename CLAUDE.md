@@ -37,10 +37,10 @@ Read these five specs in order before making architectural changes:
 | Layer | Technology | Target Paths |
 | :--- | :--- | :--- |
 | **Control Plane Hub & Worker Agent** | **Go 1.23+** (minimal deps, static Linux binaries `CGO_ENABLED=0` where possible; `modernc.org/sqlite` for pure-Go SQLite!) | `cmd/solar-hub/`, `cmd/solar-agent/`, `internal/*` |
-| **Web UIs (Command Deck + Media UI)** | **SvelteKit + TypeScript + Tailwind CSS v4** (static adapter embedded into `solar-hub` via `//go:embed`) | `web/command-deck/`, `web/media-ui/` |
-| **App, Stack, Game & VM Blueprints** | **Declarative YAML + Docker Compose v2** | `catalog/stacks/`, `catalog/apps/`, `catalog/games/`, `catalog/vms/` |
-| **Local AI Indexer & HIVE Worker** | **Python 3.12 + FastAPI + ONNX Runtime/OpenVINO/CUDA + Qdrant/SQLite** | `ai-engine/indexer/`, `ai-engine/hive-worker/` |
-| **Installer & Unattended Debian ISO** | **Bash + Debian Preseed / `live-build`** | `installer/` |
+| **Web UIs (Command Deck + Standalone Media App)** | Embedded Command Deck UI (`cmd/solar-hub/ui/`) + Independent Jellyfin App (`apps/media-client/`) | `cmd/solar-hub/ui/`, `apps/media-client/` |
+| **App, Stack, Game & VM Blueprints** | **Declarative YAML + Docker Compose v2** | `catalog/stacks/`, `catalog/apps/` |
+| **Local AI Indexer & HIVE Worker** | **Python 3.12+ (SQLite FTS5 + vector RRF; multimodal upgrade queued)** | `ai-engine/indexer/`, `ai-engine/hive-worker/` |
+| **Bootable TrueNAS SCALE ISO Remaster** | **TrueNAS SCALE 25.04.2.6 + `xorriso` replay + `/data/solaros` POSTINIT** | `installer/build-iso.sh`, `installer/truenas/` |
 
 ### Pure-Go / Static Binary Rule
 - Prefer **pure-Go packages** (e.g., `modernc.org/sqlite` instead of `mattn/go-sqlite3`) so `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build` and `GOARCH=arm64` cross-compile effortlessly in GitHub Actions without C toolchains.
@@ -94,12 +94,13 @@ bash -n installer/bootstrap.sh
 
 1. Open [`docs/05_anti_graveyard_roadmap_and_mvp.md`](./docs/05_anti_graveyard_roadmap_and_mvp.md) and locate the **first unchecked ticket** (`[ ]`).
 2. **Respect Phase Gates:** Do not implement Phase *N+1* tickets until all Phase *N* tickets are checked `[x]` and their acceptance criteria pass CI.
-3. **Current Status:**
-   - `[x]` Architecture Docs 01–05 & `CLAUDE.md` finalized
-   - `[x]` **Phase 0 (`P0-01`..`P0-04`)**: Repo + CI + Cluster Pairing + Media Stack + Automatic API Cross-Wirer (`internal/apps/autowire.go`) + Argon2id/AES-256-GCM Encrypted Solar Seed (`internal/seed/seed.go`)
-   - `[x]` **Phase 1 Core Engines**: Pure-Go SQLite (`internal/db`), Smart Storage/RAID/SMR/520B-SAS (`internal/storage`), 20-Point Diagnostics & PowerEdge Advisories (`internal/health`), 1-Click Cloudflare Tunnel + PIN/Smart TV Approval (`internal/ingress`), ZFS-Safe Update Gate (`internal/updates`), 3-Tier Catalog (17 Tier 2 YAML blueprints), Embedded Obsidian/Solar Command Deck UI (`cmd/solar-hub/ui/index.html`)
-   - `[x]` **Phase 2 Core Engines**: Custom Media UI over Jellyfin REST API (`cmd/solar-hub/ui/media.html`), Rip Cleaner (`internal/ripcleaner`), 20+ Game Blueprints + Live Modrinth API v2 (`internal/arcade`)
-   - `[x]` **Phase 3 Core Engines**: Incus Curated + Any-ISO Engine & 4-Point Dynamic VFIO GPU Passthrough (`internal/vms`), Unattended Hybrid UEFI+BIOS Bootable Debian ISO Builder (`installer/build-iso.sh`, `preseed.cfg`, `firstboot.sh`, `.github/workflows/build-iso.yml`)
-   - `[x]` **Phase 4 Core Engines**: Local AI NAS Hybrid RRF Search + Force Re-Index + Duplicate Finder (`ai-engine/indexer`), Windows/Linux HIVE Offload Worker w/ Gaming Auto-Pause (`ai-engine/hive-worker`), Encrypted Non-Destructive Buddy Backup (`internal/backup`)
-   - `[ ]` **NEXT UP (Live Hardware & Proxmox VM Integration):** Boot `solaros-amd64.iso` inside a Proxmox VM (`P0-05`), wire live host execution hooks (replacing preview sample disk/GPU data in `cmd/solar-hub` with live `lsblk`/`smartctl`/`/sys/kernel/iommu_groups`/`docker compose`/`incus` invocations), add WebSocket live console streaming, and run production PowerEdge + AI PC cluster rollout (`P4-04`).
+3. **Current Honest Status (Vertical-Slice Build Plan):**
+   - `[x]` **Core Go Packages & Unit Tests:** `internal/{truenas,tasks,telemetry,db,cluster,apps,arcade,backup,health,ingress,ripcleaner,seed,storage,updates,vms}` all compile and pass `go test -race ./...`.
+   - `[x]` **Step 1 (TrueNAS SCALE ISO & Async Jobs):** TrueNAS SCALE 25.04.2.6 hybrid BIOS+UEFI ISO builder (`installer/build-iso.sh`, `installer/truenas/`), automatic first-boot `midclt` local API key bootstrap (`/data/solaros/truenas-bootstrap.json`), and real TrueNAS async job polling (`core.get_jobs` in `internal/truenas/client.go`).
+   - `[ ]` **NEXT UP — Step 1 Live Verification:** Boot `solaros-amd64.iso` inside a Proxmox VM, verify zero-config TrueNAS auto-bootstrap and live TrueNAS RPCs over LAN.
+   - `[ ]` **Slice 2:** Real authentication/sessions + first-boot wizard + live-hardened ZFS pool/dataset/SMB/SAS-520B management against real TrueNAS middleware.
+   - `[ ]` **Slice 3:** Real WireGuard `wg0.conf` upload + Full Media Stack deployment + live API cross-wiring against running containers.
+   - `[ ]` **Slice 4:** Real Arcade Modrinth `.jar` installation + ZFS world snapshots + live WebSocket container console/logs.
+   - `[ ]` **Slice 5:** Real multimodal Local AI NAS (`pypdf`, `RapidOCR`, `SigLIP`/`OpenCLIP`, `ffmpeg` keyframes, Immich federation, Ollama RAG).
+   - `[ ]` **Slice 6:** Real Incus VMs + in-browser noVNC console + GPU passthrough + real WireGuard/Restic Buddy Backup daemon + UI polish + syncing `docs/02`–`05` to TrueNAS SCALE.
 4. Update the checklist in `docs/05_anti_graveyard_roadmap_and_mvp.md` and Section 6 of `CLAUDE.md` at the end of every completed milestone!

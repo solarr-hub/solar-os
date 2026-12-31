@@ -78,7 +78,12 @@ func main() {
 	mediaTemplate := flag.String("media-compose", "catalog/stacks/media-suite/docker-compose.yml", "Media suite compose template")
 	aiURL := flag.String("ai-url", "http://127.0.0.1:7075", "Internal SolarOS AI Indexer URL")
 	hostFlag := flag.String("hostname", "", "Override local Hub hostname")
+	bootstrapFile := flag.String("truenas-bootstrap", "/data/solaros/truenas-bootstrap.json", "Optional JSON file containing auto-minted local TrueNAS SCALE credentials")
 	flag.Parse()
+
+	if envBootstrap := strings.TrimSpace(os.Getenv("SOLAR_TRUENAS_BOOTSTRAP_FILE")); envBootstrap != "" {
+		*bootstrapFile = envBootstrap
+	}
 
 	hostname := *hostFlag
 	if hostname == "" {
@@ -129,28 +134,97 @@ func main() {
 	var tnClient *truenas.Client
 	modrinth := arcade.NewModrinthClient()
 
-	// Auto-reconnect previously saved TrueNAS SCALE server on startup.
+	// Auto-connect TrueNAS SCALE from SQLite, env vars, or ISO first-boot bootstrap file.
+	tryConnectTrueNAS := func(cfg truenas.Config, source string, save bool) bool {
+		if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.APIKey) == "" {
+			return false
+		}
+		c := truenas.NewClient(cfg)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if err := c.Connect(ctx); err != nil {
+			taskLog.Record(hostname, "TrueNAS connect retry ("+source+")", tasks.StatusError, err.Error())
+			return false
+		}
+		tnMu.Lock()
+		if tnClient != nil {
+			_ = tnClient.Close()
+		}
+		tnClient = c
+		tnMu.Unlock()
+		if save {
+			_ = sqlDB.SetSetting("truenas_config", cfg)
+		}
+		taskLog.Record(hostname, "Connected TrueNAS SCALE ("+source+")", tasks.StatusOK, cfg.Host)
+		return true
+	}
+
+	bootConnected := false
 	var savedTN truenas.Config
 	if ok, _ := sqlDB.GetSetting("truenas_config", &savedTN); ok && savedTN.Host != "" {
-		c := truenas.NewClient(savedTN)
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		if err := c.Connect(ctx); err == nil {
-			tnClient = c
-			taskLog.Record(hostname, "Auto-reconnected TrueNAS SCALE", tasks.StatusOK, savedTN.Host)
-		} else {
-			taskLog.Record(hostname, "Saved TrueNAS offline on boot", tasks.StatusError, err.Error())
+		bootConnected = tryConnectTrueNAS(savedTN, "saved", false)
+	}
+	if !bootConnected {
+		if envCfg, ok := loadEnvTrueNASConfig(); ok {
+			bootConnected = tryConnectTrueNAS(envCfg, "env", true)
 		}
-		cancel()
+	}
+	if !bootConnected {
+		if fileCfg, ok := loadBootstrapTrueNASConfig(*bootstrapFile); ok {
+			bootConnected = tryConnectTrueNAS(fileCfg, "iso-bootstrap", true)
+		}
+	}
+	// On a freshly booted TrueNAS-based SolarOS ISO, middlewared may still be starting when solar-hub launches.
+	// Retry in background until either saved config or /data/solaros/truenas-bootstrap.json becomes reachable.
+	if !bootConnected {
+		go func() {
+			ticker := time.NewTicker(3 * time.Second)
+			defer ticker.Stop()
+			deadline := time.Now().Add(5 * time.Minute)
+			for time.Now().Before(deadline) {
+				<-ticker.C
+				tnMu.RLock()
+				already := tnClient != nil
+				tnMu.RUnlock()
+				if already {
+					return
+				}
+				var cur truenas.Config
+				if ok, _ := sqlDB.GetSetting("truenas_config", &cur); ok && cur.Host != "" {
+					if tryConnectTrueNAS(cur, "saved-retry", false) {
+						return
+					}
+					continue
+				}
+				if fileCfg, ok := loadBootstrapTrueNASConfig(*bootstrapFile); ok {
+					if tryConnectTrueNAS(fileCfg, "iso-bootstrap", true) {
+						return
+					}
+				}
+			}
+		}()
 	}
 
 	if _, err := os.Stat(*catalogDir); err != nil {
-		if alt := filepath.Join("/opt/solaros", "catalog", "apps"); dirExists(alt) {
-			*catalogDir = alt
+		for _, alt := range []string{
+			filepath.Join("/data/solaros", "catalog", "apps"),
+			filepath.Join("/opt/solaros", "catalog", "apps"),
+		} {
+			if dirExists(alt) {
+				*catalogDir = alt
+				break
+			}
 		}
 	}
 	if _, err := os.Stat(*mediaTemplate); err != nil {
-		if alt := filepath.Join("/opt/solaros", "catalog", "stacks", "media-suite", "docker-compose.yml"); fileExists(alt) {
-			*mediaTemplate = alt
+		for _, alt := range []string{
+			filepath.Join("/data/solaros", "catalog", "stacks", "media-suite", "docker-compose.yml"),
+			filepath.Join("/opt/solaros", "catalog", "stacks", "media-suite", "docker-compose.yml"),
+		} {
+			if fileExists(alt) {
+				*mediaTemplate = alt
+				break
+			}
 		}
 	}
 
@@ -292,6 +366,22 @@ func main() {
 		writeJSON(w, http.StatusOK, c.FetchSnapshot(ctx))
 	})
 
+	mux.HandleFunc("GET /api/v1/truenas/jobs", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"connected": false, "jobs": []truenas.Job{}})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		jobs, err := c.ListJobs(ctx, 25)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"connected": true, "jobs": jobs})
+	})
+
 	// Storage: Create Pool, Recommend Pool from Unused Disks, Scrub, Bootstrap Datasets
 	mux.HandleFunc("GET /api/v1/truenas/pools/recommend", func(w http.ResponseWriter, r *http.Request) {
 		c := getTN()
@@ -330,9 +420,11 @@ func main() {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		tid := taskLog.Start("truenas", fmt.Sprintf("Create ZFS pool %s (%s)", req.Name, req.Topology))
-		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
-		if err := c.CreatePool(ctx, req.Name, req.Topology, req.Disks); err != nil {
+		if err := c.CreatePool(ctx, req.Name, req.Topology, req.Disks, func(j truenas.Job) {
+			taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
+		}); err != nil {
 			taskLog.Finish(tid, tasks.StatusError, err.Error())
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
@@ -347,19 +439,32 @@ func main() {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
 			return
 		}
-		id, err := strconv.Atoi(r.PathValue("id"))
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid pool id"})
+		rawID := r.PathValue("id")
+		poolName := rawID
+		poolID, err := strconv.Atoi(rawID)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			snap := c.FetchSnapshot(ctx)
+			cancel()
+			for _, p := range snap.Pools {
+				if p.ID == poolID {
+					poolName = p.Name
+					break
+				}
+			}
+		}
+		tid := taskLog.Start("truenas", "Start ZFS scrub ("+poolName+")")
+		jobID, scrubErr := c.ScrubPoolByName(r.Context(), poolName)
+		if scrubErr != nil && err == nil {
+			jobID, scrubErr = c.ScrubPool(r.Context(), poolID)
+		}
+		if scrubErr != nil {
+			taskLog.Finish(tid, tasks.StatusError, scrubErr.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": scrubErr.Error()})
 			return
 		}
-		tid := taskLog.Start("truenas", fmt.Sprintf("Start ZFS scrub (pool %d)", id))
-		if err := c.ScrubPool(r.Context(), id); err != nil {
-			taskLog.Finish(tid, tasks.StatusError, err.Error())
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-			return
-		}
-		taskLog.Finish(tid, tasks.StatusOK, "Scrub started")
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("Scrub started (job #%d)", jobID))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": jobID})
 	})
 
 	mux.HandleFunc("POST /api/v1/truenas/pools/{name}/init-solar", func(w http.ResponseWriter, r *http.Request) {
@@ -515,9 +620,11 @@ func main() {
 		}
 
 		tid := taskLog.Start("truenas", "Deploy app "+appName)
-		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		if err := c.DeployComposeApp(ctx, appName, composeYAML); err != nil {
+		if err := c.DeployComposeApp(ctx, appName, composeYAML, func(j truenas.Job) {
+			taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
+		}); err != nil {
 			taskLog.Finish(tid, tasks.StatusError, err.Error())
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
@@ -534,7 +641,11 @@ func main() {
 		}
 		name, action := r.PathValue("name"), r.PathValue("action")
 		tid := taskLog.Start("truenas", "App "+action+": "+name)
-		if err := c.AppAction(r.Context(), name, action); err != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		if err := c.AppAction(ctx, name, action, func(j truenas.Job) {
+			taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
+		}); err != nil {
 			taskLog.Finish(tid, tasks.StatusError, err.Error())
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
@@ -607,7 +718,11 @@ func main() {
 			req.MemoryGB = 4
 		}
 		tid := taskLog.Start("truenas", "Create instance "+req.Name)
-		if err := c.CreateInstance(r.Context(), req.Name, req.Type, req.Image, req.CPUs, req.MemoryGB<<30); err != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		if err := c.CreateInstance(ctx, req.Name, req.Type, req.Image, req.CPUs, req.MemoryGB<<30, func(j truenas.Job) {
+			taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
+		}); err != nil {
 			taskLog.Finish(tid, tasks.StatusError, err.Error())
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
@@ -624,7 +739,11 @@ func main() {
 		}
 		id, action := r.PathValue("id"), r.PathValue("action")
 		tid := taskLog.Start("truenas", "Instance "+action+": "+id)
-		if err := c.InstanceAction(r.Context(), id, action); err != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		if err := c.InstanceAction(ctx, id, action, func(j truenas.Job) {
+			taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
+		}); err != nil {
 			taskLog.Finish(tid, tasks.StatusError, err.Error())
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
@@ -996,6 +1115,41 @@ func main() {
 	if err := http.ListenAndServe(*listenAddr, mux); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+func loadEnvTrueNASConfig() (truenas.Config, bool) {
+	host := strings.TrimSpace(os.Getenv("SOLAR_TRUENAS_HOST"))
+	key := strings.TrimSpace(os.Getenv("SOLAR_TRUENAS_API_KEY"))
+	if host == "" || key == "" {
+		return truenas.Config{}, false
+	}
+	insecure := true
+	if v := strings.TrimSpace(os.Getenv("SOLAR_TRUENAS_INSECURE")); v == "0" || strings.EqualFold(v, "false") {
+		insecure = false
+	}
+	return truenas.Config{
+		Host:               host,
+		APIKey:             key,
+		InsecureSkipVerify: insecure,
+	}, true
+}
+
+func loadBootstrapTrueNASConfig(path string) (truenas.Config, bool) {
+	if strings.TrimSpace(path) == "" {
+		return truenas.Config{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return truenas.Config{}, false
+	}
+	var cfg truenas.Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return truenas.Config{}, false
+	}
+	if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.APIKey) == "" {
+		return truenas.Config{}, false
+	}
+	return cfg, true
 }
 
 func dirExists(p string) bool {

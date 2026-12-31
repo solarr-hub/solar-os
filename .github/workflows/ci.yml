@@ -50,8 +50,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run AI Engine unit tests
-        run: python -m unittest discover -s ai-engine/indexer -v
+      - name: Run AI Engine & TrueNAS Installer Patcher unit tests
+        run: |
+          python -m unittest discover -s ai-engine/indexer -v
+          python -m unittest discover -s installer/truenas -v
 
   validate-scripts-and-stacks:
     name: Validate Installer Scripts & Docker Stacks
@@ -64,6 +66,9 @@ jobs:
           bash -n installer/bootstrap.sh
           bash -n installer/firstboot.sh
           bash -n installer/build-iso.sh
+          bash -n installer/install-on-truenas.sh
+          bash -n installer/truenas/solaros-boot.sh
+          bash -n installer/truenas/solaros-firstboot-worker.sh
 
       - name: Validate media-suite Docker Compose config
         run: |

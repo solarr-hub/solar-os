@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,9 +13,10 @@ import (
 	"github.com/coder/websocket"
 )
 
-func TestTrueNASWebSocketFullLifecycle(t *testing.T) {
+func TestTrueNASWebSocketFullLifecycleAndAsyncJobs(t *testing.T) {
 	var mu sync.Mutex
 	methods := map[string]int{}
+	jobPolls := map[int]int{}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -44,11 +46,14 @@ func TestTrueNASWebSocketFullLifecycle(t *testing.T) {
 			case "auth.login_with_api_key":
 				result = len(req.Params) == 1 && req.Params[0] == "valid-key"
 			case "system.info":
-				result = SystemInfo{Hostname: "poweredge-nas", Version: "TrueNAS-SCALE-25.04", Cores: 16, PhysMemBytes: 64 << 30}
+				result = SystemInfo{Hostname: "poweredge-nas", Version: "TrueNAS-SCALE-25.04.2.6", Cores: 16, PhysMemBytes: 64 << 30}
 			case "disk.query":
 				result = []Disk{{Name: "sdb", Model: "Seagate Exos", Size: 4_000_000_000_000, Type: "HDD", SectorSize: 512}}
 			case "disk.get_unused":
-				result = []Disk{{Name: "sdc", Model: "Seagate Exos", Size: 4_000_000_000_000, Type: "HDD", SectorSize: 512}, {Name: "sdd", Model: "Seagate Exos", Size: 4_000_000_000_000, Type: "HDD", SectorSize: 512}}
+				result = []Disk{
+					{Name: "sdc", Model: "Seagate Exos", Size: 4_000_000_000_000, Type: "HDD", SectorSize: 512},
+					{Name: "sdd", Model: "Seagate Exos", Size: 4_000_000_000_000, Type: "HDD", SectorSize: 512},
+				}
 			case "pool.query":
 				result = []Pool{{ID: 1, Name: "tank", Status: "ONLINE", Healthy: true, Size: 8_000_000_000_000, Alloc: 2_000_000_000_000, Free: 6_000_000_000_000}}
 			case "pool.dataset.query":
@@ -62,7 +67,64 @@ func TestTrueNASWebSocketFullLifecycle(t *testing.T) {
 			case "alert.list":
 				result = []Alert{{UUID: "a1", Level: "WARNING", Formatted: "Pool scrub overdue"}}
 			case "update.check_available":
-				result = UpdateInfo{Status: "AVAILABLE", Version: "TrueNAS-SCALE-25.04.2"}
+				result = UpdateInfo{Status: "AVAILABLE", Version: "TrueNAS-SCALE-25.10.10"}
+
+			// Real TrueNAS SCALE @job methods return integer Job IDs!
+			case "pool.create":
+				result = 101
+			case "pool.scrub.scrub":
+				result = 102
+			case "app.create":
+				// Simulate failing job if app_name == "broken-app"
+				if len(req.Params) > 0 {
+					if m, ok := req.Params[0].(map[string]any); ok && m["app_name"] == "broken-app" {
+						result = 999
+						break
+					}
+				}
+				result = 103
+			case "app.start":
+				result = 104
+			case "virt.instance.create":
+				result = 105
+			case "core.get_jobs":
+				// Inspect filter for job ID: params = [[["id", "=", jobID]]]
+				jobID := 0
+				if len(req.Params) > 0 {
+					if filters, ok := req.Params[0].([]any); ok && len(filters) > 0 {
+						if clause, ok := filters[0].([]any); ok && len(clause) == 3 {
+							if f, ok := clause[2].(float64); ok {
+								jobID = int(f)
+							}
+						}
+					}
+				}
+				if jobID == 0 {
+					result = []Job{
+						{ID: 105, Method: "virt.instance.create", State: "SUCCESS", Progress: JobProgress{Percent: 100, Description: "Done"}},
+					}
+					break
+				}
+				mu.Lock()
+				jobPolls[jobID]++
+				pollCount := jobPolls[jobID]
+				mu.Unlock()
+
+				if jobID == 999 {
+					if pollCount == 1 {
+						result = []Job{{ID: 999, Method: "app.create", State: "RUNNING", Progress: JobProgress{Percent: 30, Description: "Pulling image"}}}
+					} else {
+						result = []Job{{ID: 999, Method: "app.create", State: "FAILED", Progress: JobProgress{Percent: 30, Description: "Pull failed"}, Error: "manifest unknown for image"}}
+					}
+					break
+				}
+
+				if pollCount == 1 {
+					result = []Job{{ID: jobID, Method: "async.op", State: "RUNNING", Progress: JobProgress{Percent: 45, Description: "Working"}}}
+				} else {
+					result = []Job{{ID: jobID, Method: "async.op", State: "SUCCESS", Progress: JobProgress{Percent: 100, Description: "Complete"}}}
+				}
+
 			default:
 				result = true
 			}
@@ -83,6 +145,7 @@ func TestTrueNASWebSocketFullLifecycle(t *testing.T) {
 	}
 
 	c := NewClient(Config{Host: srv.URL, APIKey: "valid-key"})
+	c.PollInterval = 10 * time.Millisecond
 	if err := c.Connect(ctx); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
@@ -93,18 +156,34 @@ func TestTrueNASWebSocketFullLifecycle(t *testing.T) {
 		t.Fatalf("unexpected TrueNAS snapshot: %+v", snap)
 	}
 
-	if err := c.CreatePool(ctx, "tank2", "MIRROR", []string{"sdc", "sdd"}); err != nil {
+	var seenProgress []float64
+	if err := c.CreatePool(ctx, "tank2", "MIRROR", []string{"sdc", "sdd"}, func(j Job) {
+		seenProgress = append(seenProgress, j.Progress.Percent)
+	}); err != nil {
 		t.Fatalf("CreatePool failed: %v", err)
 	}
-	if err := c.ScrubPool(ctx, 1); err != nil {
-		t.Fatalf("ScrubPool failed: %v", err)
+	if len(seenProgress) < 2 || seenProgress[0] != 45 || seenProgress[len(seenProgress)-1] != 100 {
+		t.Fatalf("expected async job progress callbacks [45, 100], got %v", seenProgress)
 	}
+
+	scrubJobID, err := c.ScrubPoolByName(ctx, "tank")
+	if err != nil || scrubJobID != 102 {
+		t.Fatalf("ScrubPoolByName failed: id=%d err=%v", scrubJobID, err)
+	}
+
 	if created, err := c.BootstrapSolarDatasets(ctx, "tank"); err != nil || len(created) != 7 {
 		t.Fatalf("BootstrapSolarDatasets failed: %v (%d)", err, len(created))
 	}
 	if err := c.DeployComposeApp(ctx, "immich", "services:\n  immich:\n    image: ghcr.io/immich-app/immich-server:release\n"); err != nil {
 		t.Fatalf("DeployComposeApp failed: %v", err)
 	}
+
+	// Verify FAILED TrueNAS async jobs actually surface an error instead of returning false success!
+	err = c.DeployComposeApp(ctx, "broken-app", "services:\n  broken:\n    image: nope:latest\n")
+	if err == nil || !strings.Contains(err.Error(), "manifest unknown") {
+		t.Fatalf("expected FAILED async job error containing 'manifest unknown', got: %v", err)
+	}
+
 	if err := c.AppAction(ctx, "jellyfin", "start"); err != nil {
 		t.Fatalf("AppAction failed: %v", err)
 	}
@@ -118,10 +197,14 @@ func TestTrueNASWebSocketFullLifecycle(t *testing.T) {
 	if err != nil || upd.Status != "AVAILABLE" {
 		t.Fatalf("CheckUpdates failed: %v (%+v)", err, upd)
 	}
+	jobs, err := c.ListJobs(ctx, 10)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("ListJobs failed: %v (%+v)", err, jobs)
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	for _, want := range []string{"pool.create", "pool.scrub", "pool.dataset.create", "app.create", "virt.instance.create", "alert.dismiss", "update.check_available"} {
+	for _, want := range []string{"pool.create", "pool.scrub.scrub", "pool.dataset.create", "app.create", "virt.instance.create", "core.get_jobs", "alert.dismiss", "update.check_available"} {
 		if methods[want] == 0 {
 			t.Errorf("expected TrueNAS RPC method %q to be called", want)
 		}
