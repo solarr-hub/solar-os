@@ -58,6 +58,19 @@ type VirtGlobalConfig struct {
 	State   string `json:"state"` // INITIALIZED | NO_POOL | ...
 }
 
+type ServiceInfo struct {
+	ID      int    `json:"id"`
+	Service string `json:"service"` // cifs | nfs | ssh | smartd
+	Enable  bool   `json:"enable"`
+	State   string `json:"state"` // RUNNING | STOPPED
+}
+
+type SnapshotEntry struct {
+	ID           string `json:"id"`
+	Dataset      string `json:"dataset"`
+	SnapshotName string `json:"snapshot_name"`
+}
+
 type Pool struct {
 	ID      int    `json:"id"`
 	Name    string `json:"name"`
@@ -136,19 +149,23 @@ type ProgressFunc func(Job)
 
 // Snapshot aggregates live state fetched directly from a connected TrueNAS SCALE instance.
 type Snapshot struct {
-	Connected   bool           `json:"connected"`
-	Host        string         `json:"host,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	System      *SystemInfo    `json:"system,omitempty"`
-	Disks       []Disk         `json:"disks"`
-	UnusedDisks []Disk         `json:"unused_disks"`
-	Pools       []Pool         `json:"pools"`
-	Datasets    []Dataset      `json:"datasets"`
-	Shares      []SMBShare     `json:"shares"`
-	Apps        []App          `json:"apps"`
-	Instances   []VirtInstance `json:"instances"`
-	Alerts      []Alert        `json:"alerts"`
-	RefreshedAt time.Time      `json:"refreshed_at"`
+	Connected   bool            `json:"connected"`
+	Host        string          `json:"host,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	System      *SystemInfo     `json:"system,omitempty"`
+	Disks       []Disk          `json:"disks"`
+	UnusedDisks []Disk          `json:"unused_disks"`
+	Pools       []Pool          `json:"pools"`
+	Datasets    []Dataset       `json:"datasets"`
+	Shares      []SMBShare      `json:"shares"`
+	Apps        []App           `json:"apps"`
+	Instances   []VirtInstance  `json:"instances"`
+	Alerts      []Alert         `json:"alerts"`
+	Services    []ServiceInfo   `json:"services"`
+	Snapshots   []SnapshotEntry `json:"snapshots"`
+	DockerPool  string          `json:"docker_pool,omitempty"`
+	VirtPool    string          `json:"virt_pool,omitempty"`
+	RefreshedAt time.Time       `json:"refreshed_at"`
 }
 
 // Client speaks TrueNAS SCALE's official JSON-RPC 2.0 WebSocket protocol (/api/current).
@@ -444,6 +461,8 @@ func (c *Client) FetchSnapshot(ctx context.Context) Snapshot {
 		Apps:        []App{},
 		Instances:   []VirtInstance{},
 		Alerts:      []Alert{},
+		Services:    []ServiceInfo{},
+		Snapshots:   []SnapshotEntry{},
 		RefreshedAt: time.Now().UTC(),
 	}
 
@@ -464,7 +483,125 @@ func (c *Client) FetchSnapshot(ctx context.Context) Snapshot {
 	_ = c.Call(ctx, "virt.instance.query", nil, &snap.Instances)
 	_ = c.Call(ctx, "alert.list", nil, &snap.Alerts)
 
+	if len(snap.Disks) > 0 {
+		names := make([]string, 0, len(snap.Disks))
+		for _, d := range snap.Disks {
+			names = append(names, d.Name)
+		}
+		if temps, err := c.DiskTemperatures(ctx, names); err == nil {
+			for i := range snap.Disks {
+				if t, ok := temps[snap.Disks[i].Name]; ok && t > 0 {
+					v := t
+					snap.Disks[i].Temperature = &v
+				}
+			}
+		}
+	}
+	if svcs, err := c.ListServices(ctx); err == nil {
+		snap.Services = svcs
+	}
+	if snaps, err := c.ListSnapshots(ctx, 30); err == nil {
+		snap.Snapshots = snaps
+	}
+	var dCfg DockerConfig
+	if err := c.Call(ctx, "docker.config", nil, &dCfg); err == nil {
+		snap.DockerPool = dCfg.Pool
+	}
+	var vCfg VirtGlobalConfig
+	if err := c.Call(ctx, "virt.global.config", nil, &vCfg); err == nil {
+		snap.VirtPool = vCfg.Pool
+	}
+
 	return snap
+}
+
+// DiskTemperatures fetches live drive temperatures in Celsius from TrueNAS SCALE.
+func (c *Client) DiskTemperatures(ctx context.Context, diskNames []string) (map[string]int, error) {
+	if len(diskNames) == 0 {
+		return map[string]int{}, nil
+	}
+	var raw map[string]*int
+	if err := c.Call(ctx, "disk.temperatures", []any{diskNames}, &raw); err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(raw))
+	for k, v := range raw {
+		if v != nil {
+			out[k] = *v
+		}
+	}
+	return out, nil
+}
+
+// ListServices queries key TrueNAS system services (SMB/cifs, NFS, SSH, SMARTD).
+func (c *Client) ListServices(ctx context.Context) ([]ServiceInfo, error) {
+	var svcs []ServiceInfo
+	filters := []any{[]any{"service", "in", []string{"cifs", "nfs", "ssh", "smartd"}}}
+	if err := c.Call(ctx, "service.query", []any{filters}, &svcs); err != nil {
+		return nil, err
+	}
+	if svcs == nil {
+		svcs = []ServiceInfo{}
+	}
+	return svcs, nil
+}
+
+// ListSnapshots returns recent ZFS snapshots excluding internal boot-pool snapshots.
+func (c *Client) ListSnapshots(ctx context.Context, limit int) ([]SnapshotEntry, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	var all []SnapshotEntry
+	opts := map[string]any{"select": []string{"id", "dataset", "snapshot_name"}, "limit": limit * 2}
+	if err := c.Call(ctx, "zfs.snapshot.query", []any{[]any{}, opts}, &all); err != nil {
+		return nil, err
+	}
+	filtered := make([]SnapshotEntry, 0, len(all))
+	for _, s := range all {
+		if strings.HasPrefix(s.Dataset, "boot-pool") {
+			continue
+		}
+		filtered = append(filtered, s)
+		if len(filtered) >= limit {
+			break
+		}
+	}
+	return filtered, nil
+}
+
+// CreateSnapshot creates a real atomic ZFS snapshot on TrueNAS SCALE (e.g. tank/solar/gameservers/mc@pre-mod).
+func (c *Client) CreateSnapshot(ctx context.Context, dataset, snapName string) (SnapshotEntry, error) {
+	ds := strings.TrimSpace(dataset)
+	sn := strings.TrimSpace(snapName)
+	if ds == "" || sn == "" {
+		return SnapshotEntry{}, errors.New("dataset and snapshot name are required")
+	}
+	var out SnapshotEntry
+	err := c.Call(ctx, "zfs.snapshot.create", []any{map[string]any{
+		"dataset":   ds,
+		"name":      sn,
+		"recursive": false,
+	}}, &out)
+	if err == nil && out.ID == "" {
+		out = SnapshotEntry{ID: ds + "@" + sn, Dataset: ds, SnapshotName: sn}
+	}
+	return out, err
+}
+
+// RollbackSnapshot rolls a ZFS dataset back to snapshotID cleanly.
+func (c *Client) RollbackSnapshot(ctx context.Context, snapshotID string) error {
+	if strings.TrimSpace(snapshotID) == "" {
+		return errors.New("snapshot_id is required")
+	}
+	return c.Call(ctx, "zfs.snapshot.rollback", []any{snapshotID, map[string]any{"force": true}}, nil)
+}
+
+// DeleteSnapshot deletes a ZFS snapshot by full ID (dataset@name).
+func (c *Client) DeleteSnapshot(ctx context.Context, snapshotID string) error {
+	if strings.TrimSpace(snapshotID) == "" {
+		return errors.New("snapshot_id is required")
+	}
+	return c.Call(ctx, "zfs.snapshot.delete", []any{snapshotID}, nil)
 }
 
 // CreatePool creates a real OpenZFS pool on TrueNAS SCALE (topology: STRIPE | MIRROR | RAIDZ1 | RAIDZ2) and waits for completion.

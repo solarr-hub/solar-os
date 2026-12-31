@@ -66,6 +66,16 @@ func TestTrueNASWebSocketFullLifecycleAndAsyncJobs(t *testing.T) {
 				result = []VirtInstance{{ID: "bazzite", Name: "bazzite", Type: "VM", Status: "STOPPED", CPU: "6", Memory: 16 << 30}}
 			case "alert.list":
 				result = []Alert{{UUID: "a1", Level: "WARNING", Formatted: "Pool scrub overdue"}}
+			case "disk.temperatures":
+				result = map[string]int{"sdb": 34}
+			case "service.query":
+				result = []ServiceInfo{{ID: 4, Service: "cifs", Enable: true, State: "RUNNING"}}
+			case "zfs.snapshot.query":
+				result = []SnapshotEntry{{ID: "tank/solar@daily-1", Dataset: "tank/solar", SnapshotName: "daily-1"}}
+			case "zfs.snapshot.create":
+				result = SnapshotEntry{ID: "tank/solar@pre-mod", Dataset: "tank/solar", SnapshotName: "pre-mod"}
+			case "zfs.snapshot.rollback", "zfs.snapshot.delete":
+				result = true
 			case "update.check_available":
 				result = UpdateInfo{Status: "AVAILABLE", Version: "TrueNAS-SCALE-25.10.10"}
 
@@ -187,6 +197,12 @@ func TestTrueNASWebSocketFullLifecycleAndAsyncJobs(t *testing.T) {
 	}
 	if err := c.EnsureVirtPool(ctx, "tank"); err != nil {
 		t.Fatalf("EnsureVirtPool failed: %v", err)
+	}
+	if sn, err := c.CreateSnapshot(ctx, "tank/solar", "pre-mod"); err != nil || sn.ID != "tank/solar@pre-mod" {
+		t.Fatalf("CreateSnapshot failed: %+v %v", sn, err)
+	}
+	if err := c.RollbackSnapshot(ctx, "tank/solar@pre-mod"); err != nil {
+		t.Fatalf("RollbackSnapshot failed: %v", err)
 	}
 	if err := c.DeployComposeApp(ctx, "immich", "services:\n  immich:\n    image: ghcr.io/immich-app/immich-server:release\n"); err != nil {
 		t.Fatalf("DeployComposeApp failed: %v", err)

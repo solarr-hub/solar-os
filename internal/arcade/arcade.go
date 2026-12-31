@@ -93,11 +93,14 @@ func (c *ModrinthClient) SearchMods(ctx context.Context, query, loader, gameVers
 }
 
 func (c *ModrinthClient) ResolveLatestFile(ctx context.Context, projectID, loader, gameVersion string) (ModVersionFile, error) {
-	loadersJSON, _ := json.Marshal([]string{strings.ToLower(loader)})
-	versionsJSON, _ := json.Marshal([]string{gameVersion})
-	q := url.Values{
-		"loaders":       {string(loadersJSON)},
-		"game_versions": {string(versionsJSON)},
+	q := url.Values{}
+	if strings.TrimSpace(loader) != "" {
+		loadersJSON, _ := json.Marshal([]string{strings.ToLower(loader)})
+		q.Set("loaders", string(loadersJSON))
+	}
+	if strings.TrimSpace(gameVersion) != "" {
+		versionsJSON, _ := json.Marshal([]string{gameVersion})
+		q.Set("game_versions", string(versionsJSON))
 	}
 	endpoint := fmt.Sprintf("%s/project/%s/version?%s", strings.TrimRight(c.BaseURL, "/"), url.PathEscape(projectID), q.Encode())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

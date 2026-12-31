@@ -1,14 +1,16 @@
 const state = {
   view: 'summary',
   category: 'all',
+  auth: { authenticated: false, setup_required: false, user: null },
   metrics: null,
   nodes: [],
-  truenas: { connected: false, disks: [], unused_disks: [], pools: [], shares: [], apps: [], instances: [], alerts: [] },
+  truenas: { connected: false, disks: [], unused_disks: [], pools: [], shares: [], apps: [], instances: [], alerts: [], services: [], snapshots: [] },
   catalog: { apps: [], games: [], vms: [] },
   ingress: { cloudflare_connected: false, cloudflare: {}, routes: [] },
   peers: [],
   tasks: []
 };
+let metricsTimer = null;
 
 const CIRC = 2 * Math.PI * 25;
 
@@ -194,11 +196,18 @@ function renderTrueNASViews() {
       const pct = p.size ? ((p.allocated / p.size) * 100).toFixed(1) : 0;
       return `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">${p.name} <span class="badge ${p.healthy?'ok':'err'}" style="margin-left:6px;">${p.status}</span></div><div style="display:flex;gap:6px;"><button class="btn ghost sm" onclick="initSolarPool('${p.name}')">Init Solar Datasets</button><button class="btn ghost sm" onclick="scrubPool(${p.id})">Scrub</button></div></div><div style="display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-bottom:6px;"><span>${fmtBytes(p.allocated)} used</span><span>${fmtBytes(p.free)} free of ${fmtBytes(p.size)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div></div>`;
     }).join('');
-    const disksHTML = `<div class="card"><div class="card-head"><div class="card-title">Drive Bays (${(tn.disks||[]).length}) · Unused: ${(tn.unused_disks||[]).length}</div></div><div class="drive-grid">${(tn.disks||[]).map(d => {
+    const disksHTML = `<div class="card"><div class="card-head"><div class="card-title">Drive Bays (${(tn.disks||[]).length}) · Unused: ${(tn.unused_disks||[]).length}</div><div style="display:flex;gap:6px;">${tn.docker_pool ? `<span class="badge ok">Docker: ${tn.docker_pool}</span>` : `<span class="badge warn">Docker: No Pool</span>`}${tn.virt_pool ? `<span class="badge ok">Incus: ${tn.virt_pool}</span>` : `<span class="badge warn">Incus: No Pool</span>`}</div></div><div class="drive-grid">${(tn.disks||[]).map(d => {
       const badge = (d.sectorsize === 520 || d.sectorsize === 528) ? `<span class="badge warn">520B SAS</span>` : `<span class="badge info">${d.type||'DISK'}</span>`;
-      return `<div class="drive-bay"><div style="display:flex;justify-content:space-between;align-items:center;"><strong>/dev/${d.name}</strong>${badge}</div><div style="color:var(--muted);font-size:12px;">${d.model || 'Disk'}</div><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--dim);"><span>${fmtBytes(d.size)}</span><span>${d.pool ? 'Pool: ' + d.pool : 'Unused'}</span></div></div>`;
+      const temp = d.temperature ? ` · ${d.temperature}°C` : '';
+      return `<div class="drive-bay"><div style="display:flex;justify-content:space-between;align-items:center;"><strong>/dev/${d.name}</strong>${badge}</div><div style="color:var(--muted);font-size:12px;">${d.model || 'Disk'}${temp}</div><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--dim);"><span>${fmtBytes(d.size)}</span><span>${d.pool ? 'Pool: ' + d.pool : 'Unused'}</span></div></div>`;
     }).join('')}</div></div>`;
     document.getElementById('storageContent').innerHTML = poolsHTML + disksHTML;
+
+    const snaps = tn.snapshots || [];
+    document.getElementById('snapshotsContent').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">ZFS Snapshots (${snaps.length})</div><button class="btn ghost sm" onclick="openSnapModal()">+ Snapshot</button></div>${
+      snaps.length ? `<table><thead><tr><th>Snapshot</th><th>Dataset</th><th></th></tr></thead><tbody>${snaps.map(s => `<tr><td><strong>${s.snapshot_name}</strong></td><td style="font-family:monospace;color:var(--muted)">${s.dataset}</td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="rollbackSnap('${s.id}')">Rollback</button><button class="btn danger sm" onclick="deleteSnap('${s.id}')">Delete</button></td></tr>`).join('')}</tbody></table>`
+      : '<div style="color:var(--muted);font-size:12.5px;">No user dataset snapshots yet.</div>'
+    }</div>`;
   }
 
   // Folders
@@ -227,7 +236,9 @@ function renderTrueNASViews() {
     document.getElementById('healthContent').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">TrueNAS Alerts</div></div><div style="color:var(--muted);font-size:12.5px;">Connect TrueNAS SCALE to pull live ZFS, SMART, and UPS alerts. Click <strong>Run Diagnostics</strong> above for host checks.</div></div>`;
   } else {
     const alerts = (tn.alerts || []).filter(a => !a.dismissed);
-    document.getElementById('healthContent').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">TrueNAS System Alerts (${alerts.length})</div></div>${
+    const svcs = tn.services || [];
+    const svcsHTML = svcs.length ? `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">TrueNAS Core Services</div></div><div style="display:flex;gap:10px;flex-wrap:wrap;">${svcs.map(s => `<div style="background:#0e131c;border:1px solid var(--border);border-radius:8px;padding:8px 12px;display:flex;align-items:center;gap:8px;"><span class="dot ${s.state==='RUNNING'?'ok':'dim'}"></span><strong>${s.service.toUpperCase()}</strong><span class="badge ${s.state==='RUNNING'?'ok':'stopped'}">${s.state}</span></div>`).join('')}</div></div>` : '';
+    document.getElementById('healthContent').innerHTML = svcsHTML + `<div class="card"><div class="card-head"><div class="card-title">TrueNAS System Alerts (${alerts.length})</div></div>${
       alerts.length ? alerts.map(a => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;"><div><span class="badge ${a.level==='CRITICAL'?'err':(a.level==='WARNING'?'warn':'info')}" style="margin-right:8px;">${a.level}</span><span>${a.formatted}</span></div><button class="btn ghost sm" onclick="dismissAlert('${a.uuid}')">Dismiss</button></div>`).join('')
       : '<div style="color:#4ade80;font-size:13px;">Zero active TrueNAS alerts.</div>'
     }</div>`;
@@ -316,6 +327,48 @@ window.initSolarPool = async (name) => { await fetch(`/api/v1/truenas/pools/${en
 window.deleteShare = async (id) => { await fetch(`/api/v1/truenas/shares/${id}`, { method: 'DELETE' }); await refreshAll(); };
 window.dismissAlert = async (uuid) => { await fetch(`/api/v1/truenas/alerts/${encodeURIComponent(uuid)}/dismiss`, { method: 'POST' }); await refreshAll(); };
 window.deletePeer = async (id) => { await fetch(`/api/v1/backup/peers/${encodeURIComponent(id)}`, { method: 'DELETE' }); await refreshAll(); };
+window.openSnapModal = () => {
+  const ds = (state.truenas.pools || [])[0] ? `${state.truenas.pools[0].name}/solar` : 'tank/solar';
+  document.getElementById('snapDataset').value = ds;
+  document.getElementById('snapName').value = '';
+  document.getElementById('snapErr').style.display = 'none';
+  openModal('modalSnap');
+};
+window.rollbackSnap = async (id) => {
+  if (!confirm(`Roll back ZFS dataset to snapshot ${id}? Changes since this snapshot will be discarded.`)) return;
+  await fetch('/api/v1/truenas/snapshots/rollback', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ snapshot_id: id }) });
+  await refreshAll();
+};
+window.deleteSnap = async (id) => {
+  await fetch('/api/v1/truenas/snapshots', { method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ snapshot_id: id }) });
+  await refreshAll();
+};
+window.installModrinthMod = async (projectId, title) => {
+  const msg = document.getElementById('modInstallMsg');
+  msg.style.display = 'block';
+  msg.style.color = 'var(--muted)';
+  msg.textContent = `Snapshotting & installing ${title} (SHA-512 verified)...`;
+  const res = await fetch('/api/v1/arcade/mods/install', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      project_id: projectId,
+      loader: document.getElementById('modLoader').value,
+      game_version: document.getElementById('modGameVer').value || '1.21.4',
+      server_name: document.getElementById('modServerName').value || 'minecraft-java',
+      pool_mount: document.getElementById('modPoolMount').value || defaultPoolMount(),
+      restart_server: false
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    msg.style.color = 'var(--err)';
+    msg.textContent = data.error || 'Mod install failed';
+    return;
+  }
+  msg.style.color = '#4ade80';
+  msg.textContent = `Installed ${data.installed.filename} (${fmtBytes(data.installed.size_bytes)})${data.snapshot ? ' · Snapshot: ' + data.snapshot : ''}`;
+  refreshAll();
+};
 window.deployCloudflared = async () => {
   const res = await fetch('/api/v1/truenas/apps/deploy', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({kind: 'cloudflared'}) });
   const d = await res.json();
@@ -343,18 +396,27 @@ window.prefillVM = (tpl, cpus, ram) => {
 };
 
 async function pollMetrics() {
-  try { state.metrics = await (await fetch('/api/v1/system/metrics')).json(); renderMetrics(); } catch (_) {}
+  if (!state.auth.authenticated) return;
+  try {
+    const r = await fetch('/api/v1/system/metrics');
+    if (r.status === 401) { checkAuth(); return; }
+    state.metrics = await r.json();
+    renderMetrics();
+  } catch (_) {}
 }
 
 async function refreshAll() {
-  const [nodesRes, tnRes, catRes, ingRes, peersRes, tasksRes] = await Promise.all([
-    fetch('/api/v1/cluster/nodes').then(r => r.json()),
-    fetch('/api/v1/truenas/snapshot').then(r => r.json()),
-    fetch('/api/v1/catalog').then(r => r.json()),
-    fetch('/api/v1/ingress/status').then(r => r.json()),
-    fetch('/api/v1/backup/peers').then(r => r.json()),
-    fetch('/api/v1/tasks').then(r => r.json())
+  if (!state.auth.authenticated) return;
+  const responses = await Promise.all([
+    fetch('/api/v1/cluster/nodes'),
+    fetch('/api/v1/truenas/snapshot'),
+    fetch('/api/v1/catalog'),
+    fetch('/api/v1/ingress/status'),
+    fetch('/api/v1/backup/peers'),
+    fetch('/api/v1/tasks')
   ]);
+  if (responses.some(r => r.status === 401)) { checkAuth(); return; }
+  const [nodesRes, tnRes, catRes, ingRes, peersRes, tasksRes] = await Promise.all(responses.map(r => r.json()));
   state.nodes = nodesRes.nodes || [];
   state.truenas = tnRes || state.truenas;
   state.catalog = catRes || state.catalog;
@@ -454,14 +516,79 @@ document.getElementById('cmpDeployBtn').addEventListener('click', async () => {
   refreshAll();
 });
 
-document.getElementById('openModBrowserBtn').addEventListener('click', () => { openModal('modalMods'); searchMods(); });
+document.getElementById('openModBrowserBtn').addEventListener('click', () => {
+  document.getElementById('modPoolMount').value = defaultPoolMount();
+  document.getElementById('modInstallMsg').style.display = 'none';
+  openModal('modalMods');
+  searchMods();
+});
 document.getElementById('modGoBtn').addEventListener('click', searchMods);
 async function searchMods() {
   const q = document.getElementById('modSearchInput').value, loader = document.getElementById('modLoader').value;
+  const ver = document.getElementById('modGameVer').value || '1.21.4';
   const list = document.getElementById('modList'); list.innerHTML = '<div style="color:var(--muted);padding:12px;">Searching Modrinth...</div>';
-  const res = await (await fetch(`/api/v1/arcade/mods/search?loader=${encodeURIComponent(loader)}&version=1.21.4&q=${encodeURIComponent(q)}`)).json();
-  list.innerHTML = (res.hits || []).map(m => `<div style="padding:10px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:12px;"><div><strong>${m.title}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px;">${m.description}</div></div><span class="badge ok" style="height:fit-content;">${(m.downloads/1e6).toFixed(1)}M</span></div>`).join('') || `<div style="color:var(--muted);padding:12px;">${res.error || 'No results.'}</div>`;
+  const res = await (await fetch(`/api/v1/arcade/mods/search?loader=${encodeURIComponent(loader)}&version=${encodeURIComponent(ver)}&q=${encodeURIComponent(q)}`)).json();
+  list.innerHTML = (res.hits || []).map(m => `<div style="padding:10px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;"><div><strong>${m.title}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px;">${m.description}</div></div><div style="display:flex;align-items:center;gap:8px;flex-shrink:0;"><span class="badge ok">${(m.downloads/1e6).toFixed(1)}M</span><button class="btn sm" onclick="installModrinthMod('${m.project_id}','${m.title.replace(/'/g,'')}')">Install</button></div></div>`).join('') || `<div style="color:var(--muted);padding:12px;">${res.error || 'No results.'}</div>`;
 }
+
+// Media Suite VPN & Auto-Wire Modal
+document.getElementById('openMediaVpnBtn').addEventListener('click', async () => {
+  document.getElementById('vpnPool').value = defaultPoolMount();
+  document.getElementById('vpnStatusOut').style.display = 'none';
+  openModal('modalMediaVPN');
+  const d = await (await fetch('/api/v1/media/vpn')).json();
+  document.getElementById('vpnSavedBadge').innerHTML = d.configured
+    ? `<span class="badge ok">Configured</span> &nbsp; Endpoint: <code>${d.config.endpoint}</code> (${d.config.saved_path || 'saved'})`
+    : `<span class="badge warn">Not Configured</span> &nbsp; Upload your WireGuard <code>wg0.conf</code> before starting qBittorrent.`;
+});
+document.getElementById('vpnFileInput').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  document.getElementById('vpnConfText').value = await f.text();
+});
+document.getElementById('vpnSaveBtn').addEventListener('click', async () => {
+  const out = document.getElementById('vpnStatusOut'); out.style.display = 'block'; out.textContent = 'Validating & saving wg0.conf (0600)...';
+  const res = await fetch('/api/v1/media/vpn', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      wg0_conf: document.getElementById('vpnConfText').value,
+      pool_mount: document.getElementById('vpnPool').value,
+      provider_name: document.getElementById('vpnProvider').value
+    })
+  });
+  const d = await res.json();
+  out.textContent = res.ok ? `Saved WireGuard kill-switch config -> ${d.config.saved_path}\nEndpoint: ${d.config.endpoint}\nAddress: ${d.config.address}` : (d.error || 'Save failed');
+  if (res.ok) document.getElementById('vpnSavedBadge').innerHTML = `<span class="badge ok">Configured</span> &nbsp; Endpoint: <code>${d.config.endpoint}</code>`;
+  refreshAll();
+});
+document.getElementById('vpnCheckBtn').addEventListener('click', async () => {
+  const out = document.getElementById('vpnStatusOut'); out.style.display = 'block'; out.textContent = 'Querying Gluetun control server...';
+  const d = await (await fetch('/api/v1/media/vpn/check')).json();
+  out.textContent = d.reachable ? `VPN Active\nPublic IP: ${d.public_ip}\nLocation: ${d.city || ''} ${d.country || ''}` : `Gluetun unreachable (${d.error || 'deploy Media Suite first'})`;
+});
+document.getElementById('mediaAutoWireBtn').addEventListener('click', async () => {
+  const out = document.getElementById('vpnStatusOut'); out.style.display = 'block'; out.textContent = 'Wiring Prowlarr, Radarr, Sonarr, Lidarr, Seerr & qBittorrent...';
+  const res = await fetch('/api/v1/media/autowire', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ appdata_root: document.getElementById('vpnPool').value + '/solar/appdata', host: '127.0.0.1' })
+  });
+  const d = await res.json();
+  out.textContent = JSON.stringify(d, null, 2);
+  refreshAll();
+});
+
+// Snapshot Modal
+document.getElementById('openSnapModalBtn').addEventListener('click', openSnapModal);
+document.getElementById('snapSubmitBtn').addEventListener('click', async () => {
+  const errEl = document.getElementById('snapErr'); errEl.style.display = 'none';
+  const res = await fetch('/api/v1/truenas/snapshots', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ dataset: document.getElementById('snapDataset').value, name: document.getElementById('snapName').value })
+  });
+  const d = await res.json();
+  if (!res.ok) { errEl.textContent = d.error; errEl.style.display = 'block'; return; }
+  closeModals(); refreshAll();
+});
 
 document.getElementById('openIsoModalBtn').addEventListener('click', () => openModal('modalVM'));
 document.getElementById('vmDetectBtn').addEventListener('click', async () => {
@@ -563,7 +690,70 @@ document.getElementById('refreshAllBtn').addEventListener('click', refreshAll);
 document.getElementById('storageRefreshBtn').addEventListener('click', refreshAll);
 document.getElementById('globalSearch').addEventListener('input', renderCatalog);
 
-pollMetrics();
-refreshAll();
-setInterval(pollMetrics, 2000);
+// Authentication & First-Boot Setup Flow
+function renderAuthOverlay() {
+  const ov = document.getElementById('authOverlay');
+  const logoutBtn = document.getElementById('logoutBtn');
+  if (state.auth.authenticated) {
+    ov.classList.remove('open');
+    logoutBtn.style.display = 'inline-flex';
+    logoutBtn.textContent = state.auth.user ? `Sign Out (${state.auth.user.username})` : 'Sign Out';
+    return;
+  }
+  logoutBtn.style.display = 'none';
+  ov.classList.add('open');
+  const isSetup = !!state.auth.setup_required;
+  document.getElementById('authTitle').textContent = isSetup ? 'Initialize SolarOS' : 'Sign in to SolarOS';
+  document.getElementById('authSub').textContent = isSetup
+    ? 'Create your local SolarOS administrator account to lock down this server.'
+    : 'Enter your SolarOS administrator credentials.';
+  document.getElementById('authConfirmWrap').style.display = isSetup ? 'block' : 'none';
+  document.getElementById('authSubmitBtn').textContent = isSetup ? 'Create Admin & Continue' : 'Sign In';
+  const tnEl = document.getElementById('authTnStatus');
+  if (state.auth.truenas_connected) {
+    tnEl.style.display = 'block';
+    tnEl.innerHTML = `<span class="badge ok">TrueNAS SCALE Connected Automatically</span>`;
+  } else {
+    tnEl.style.display = 'none';
+  }
+}
+
+async function checkAuth() {
+  try {
+    const d = await (await fetch('/api/v1/auth/status')).json();
+    state.auth = d;
+    renderAuthOverlay();
+    if (d.authenticated) {
+      pollMetrics();
+      refreshAll();
+      if (!metricsTimer) metricsTimer = setInterval(pollMetrics, 2000);
+    }
+  } catch (_) {}
+}
+
+async function submitAuth() {
+  const errEl = document.getElementById('authErr'); errEl.style.display = 'none';
+  const username = document.getElementById('authUser').value;
+  const password = document.getElementById('authPass').value;
+  const isSetup = !!state.auth.setup_required;
+  if (isSetup && password !== document.getElementById('authPass2').value) {
+    errEl.textContent = 'Passwords do not match'; errEl.style.display = 'block'; return;
+  }
+  const ep = isSetup ? '/api/v1/auth/setup' : '/api/v1/auth/login';
+  const res = await fetch(ep, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username, password }) });
+  const d = await res.json();
+  if (!res.ok) { errEl.textContent = d.error || 'Authentication failed'; errEl.style.display = 'block'; return; }
+  document.getElementById('authPass').value = '';
+  document.getElementById('authPass2').value = '';
+  await checkAuth();
+}
+
+document.getElementById('authSubmitBtn').addEventListener('click', submitAuth);
+['authPass', 'authPass2'].forEach(id => document.getElementById(id).addEventListener('keydown', e => { if (e.key === 'Enter') submitAuth(); }));
+document.getElementById('logoutBtn').addEventListener('click', async () => {
+  await fetch('/api/v1/auth/logout', { method: 'POST' });
+  await checkAuth();
+});
+
+checkAuth();
 setInterval(refreshAll, 15000);

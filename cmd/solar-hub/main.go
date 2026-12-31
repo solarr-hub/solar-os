@@ -23,6 +23,7 @@ import (
 
 	"github.com/solarr-hub/solar-os/internal/apps"
 	"github.com/solarr-hub/solar-os/internal/arcade"
+	"github.com/solarr-hub/solar-os/internal/auth"
 	"github.com/solarr-hub/solar-os/internal/backup"
 	"github.com/solarr-hub/solar-os/internal/cluster"
 	"github.com/solarr-hub/solar-os/internal/db"
@@ -99,6 +100,8 @@ func main() {
 		log.Fatalf("failed to open sqlite db: %v", err)
 	}
 	defer sqlDB.Close()
+
+	authMgr := auth.NewManager(sqlDB)
 
 	store, err := cluster.NewStore(*statePath)
 	if err != nil {
@@ -236,10 +239,111 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	// --- Core Health, Telemetry & Tasks ---
+	// --- Core Health, Authentication & Onboarding ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.5.0"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.6.0"})
 	})
+
+	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
+		hasUsers, err := authMgr.HasUsers()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		user, authed := authMgr.ValidateSession(auth.ExtractToken(r))
+		tnConnected := getTN() != nil
+		resp := map[string]any{
+			"setup_required":    !hasUsers,
+			"authenticated":     authed,
+			"truenas_connected": tnConnected,
+		}
+		if authed {
+			resp["user"] = user
+		}
+		writeJSON(w, http.StatusOK, resp)
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/setup", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+			return
+		}
+		user, err := authMgr.CreateInitialAdmin(req.Username, req.Password)
+		if err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, auth.ErrAlreadyInitialized) {
+				code = http.StatusConflict
+			}
+			writeJSON(w, code, map[string]string{"error": err.Error()})
+			return
+		}
+		tok, err := authMgr.CreateSession(user.ID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		auth.SetSessionCookie(w, tok, r.TLS != nil)
+		taskLog.Record(hostname, "Created SolarOS admin account", tasks.StatusOK, user.Username)
+		writeJSON(w, http.StatusCreated, map[string]any{"user": user, "token": tok})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+			return
+		}
+		user, tok, err := authMgr.Authenticate(req.Username, req.Password)
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		auth.SetSessionCookie(w, tok, r.TLS != nil)
+		taskLog.Record(hostname, "User signed in", tasks.StatusOK, user.Username)
+		writeJSON(w, http.StatusOK, map[string]any{"user": user, "token": tok})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		_ = authMgr.Logout(auth.ExtractToken(r))
+		auth.ClearSessionCookie(w)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/password", func(w http.ResponseWriter, r *http.Request) {
+		user, ok := authMgr.ValidateSession(auth.ExtractToken(r))
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+			return
+		}
+		var req struct {
+			OldPassword string `json:"old_password"`
+			NewPassword string `json:"new_password"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+			return
+		}
+		if err := authMgr.ChangePassword(user.ID, req.OldPassword, req.NewPassword); err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, auth.ErrInvalidCredentials) {
+				code = http.StatusUnauthorized
+			}
+			writeJSON(w, code, map[string]string{"error": err.Error()})
+			return
+		}
+		_ = sqlDB.RecordAudit(user.Username, "password_change", user.ID, "{}")
+		taskLog.Record(hostname, "Updated admin password", tasks.StatusOK, user.Username)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	// --- Telemetry & Tasks ---
 	mux.HandleFunc("GET /api/v1/system/metrics", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, metrics.Snapshot())
 	})
@@ -499,6 +603,86 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "created": created, "docker": dockerInit, "virt": virtInit})
 	})
 
+	// ZFS Snapshots (Create, List, Rollback, Delete via real TrueNAS zfs.snapshot.* RPCs)
+	mux.HandleFunc("GET /api/v1/truenas/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"connected": false, "snapshots": []truenas.SnapshotEntry{}})
+			return
+		}
+		snaps, err := c.ListSnapshots(r.Context(), 50)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"connected": true, "snapshots": snaps})
+	})
+
+	mux.HandleFunc("POST /api/v1/truenas/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		var req struct {
+			Dataset string `json:"dataset"`
+			Name    string `json:"name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.TrimSpace(req.Name) == "" {
+			req.Name = "solar-" + time.Now().UTC().Format("20060102-150405")
+		}
+		tid := taskLog.Start("truenas", "Snapshot "+req.Dataset+"@"+req.Name)
+		snap, err := c.CreateSnapshot(r.Context(), req.Dataset, req.Name)
+		if err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, snap.ID)
+		writeJSON(w, http.StatusCreated, snap)
+	})
+
+	mux.HandleFunc("POST /api/v1/truenas/snapshots/rollback", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		var req struct {
+			SnapshotID string `json:"snapshot_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		tid := taskLog.Start("truenas", "Rollback snapshot "+req.SnapshotID)
+		if err := c.RollbackSnapshot(r.Context(), req.SnapshotID); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, "Rolled back cleanly")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("DELETE /api/v1/truenas/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		var req struct {
+			SnapshotID string `json:"snapshot_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		tid := taskLog.Start("truenas", "Delete snapshot "+req.SnapshotID)
+		if err := c.DeleteSnapshot(r.Context(), req.SnapshotID); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, "Deleted")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	// Shares: Create (w/ optional dataset) & Delete
 	mux.HandleFunc("POST /api/v1/truenas/shares", func(w http.ResponseWriter, r *http.Request) {
 		c := getTN()
@@ -671,6 +855,53 @@ func main() {
 		}
 		taskLog.Finish(tid, tasks.StatusOK, "Completed")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	// Media Stack WireGuard VPN Config & Kill-Switch Verification
+	mux.HandleFunc("GET /api/v1/media/vpn", func(w http.ResponseWriter, r *http.Request) {
+		var saved apps.WireGuardConfig
+		ok, _ := sqlDB.GetSetting("media_vpn_config", &saved)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": ok && saved.Endpoint != "",
+			"config":     saved.Redacted(),
+		})
+	})
+
+	mux.HandleFunc("POST /api/v1/media/vpn", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			WG0Conf      string `json:"wg0_conf"`
+			PoolMount    string `json:"pool_mount"`
+			ProviderName string `json:"provider_name"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+			return
+		}
+		mount := strings.TrimRight(strings.TrimSpace(req.PoolMount), "/")
+		var destPath string
+		if mount != "" && dirExists(mount) {
+			destPath = filepath.Join(mount, "solar", "appdata", "gluetun", "wg0.conf")
+		} else {
+			destPath = filepath.Join(filepath.Dir(*dbPath), "gluetun-wg0.conf")
+		}
+		cfg, err := apps.WriteWireGuardConf(destPath, req.WG0Conf)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		cfg.ProviderName = strings.TrimSpace(req.ProviderName)
+		_ = sqlDB.SetSetting("media_vpn_config", cfg.Redacted())
+		_ = sqlDB.RecordAudit("admin", "media_vpn_upload", cfg.Endpoint, "{}")
+		taskLog.Record(hostname, "Saved WireGuard VPN kill-switch config", tasks.StatusOK, cfg.Endpoint+" -> "+destPath)
+		writeJSON(w, http.StatusCreated, map[string]any{"configured": true, "config": cfg.Redacted()})
+	})
+
+	mux.HandleFunc("GET /api/v1/media/vpn/check", func(w http.ResponseWriter, r *http.Request) {
+		ctrl := r.URL.Query().Get("control_url")
+		if ctrl == "" {
+			ctrl = "http://127.0.0.1:8000"
+		}
+		writeJSON(w, http.StatusOK, apps.CheckGluetunVPN(r.Context(), ctrl))
 	})
 
 	// Media Stack Live Auto-Wirer Endpoint
@@ -877,6 +1108,70 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"hits": hits})
+	})
+	mux.HandleFunc("POST /api/v1/arcade/mods/install", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ProjectID     string `json:"project_id"`
+			Loader        string `json:"loader"`
+			GameVersion   string `json:"game_version"`
+			ServerName    string `json:"server_name"`
+			PoolMount     string `json:"pool_mount"`
+			RestartServer bool   `json:"restart_server"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+			return
+		}
+		srvName := strings.TrimSpace(req.ServerName)
+		if srvName == "" {
+			srvName = "minecraft-java"
+		}
+		mount := strings.TrimRight(strings.TrimSpace(req.PoolMount), "/")
+		if mount == "" {
+			mount = "/mnt/tank"
+		}
+		subDir := "mods"
+		if strings.EqualFold(req.Loader, "paper") {
+			subDir = "plugins"
+		}
+		destDir := filepath.Join(mount, "solar", "gameservers", srvName, subDir)
+		tid := taskLog.Start(hostname, fmt.Sprintf("Install Modrinth mod %s -> %s", req.ProjectID, srvName))
+
+		// Take real atomic pre-mod ZFS snapshot when TrueNAS is connected
+		snapID := ""
+		if c := getTN(); c != nil {
+			if poolName := extractPoolNameFromMount(mount); poolName != "" {
+				snapName := "pre-mod-" + time.Now().UTC().Format("20060102-150405")
+				if sn, err := c.CreateSnapshot(r.Context(), poolName+"/solar/gameservers", snapName); err == nil {
+					snapID = sn.ID
+					taskLog.Update(tid, "Snapshot "+snapID+" created; downloading mod...")
+				}
+			}
+		}
+
+		inst, err := modrinth.InstallModToDir(r.Context(), req.ProjectID, req.Loader, req.GameVersion, destDir)
+		if err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+
+		restarted := false
+		if req.RestartServer {
+			if c := getTN(); c != nil {
+				taskLog.Update(tid, "Installed "+inst.Filename+"; restarting "+srvName+"...")
+				_ = c.AppAction(r.Context(), srvName, "stop")
+				if err := c.AppAction(r.Context(), srvName, "start"); err == nil {
+					restarted = true
+				}
+			}
+		}
+		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("%s (%d B, SHA-512 verified)", inst.Filename, inst.SizeBytes))
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"installed":  inst,
+			"snapshot":   snapID,
+			"restarted":  restarted,
+		})
 	})
 	mux.HandleFunc("POST /api/v1/vms/detect-iso", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -1131,7 +1426,7 @@ func main() {
 	})
 
 	log.Printf("SolarOS Hub listening on http://localhost%s", *listenAddr)
-	if err := http.ListenAndServe(*listenAddr, mux); err != nil {
+	if err := http.ListenAndServe(*listenAddr, authMgr.Middleware(mux)); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
 }

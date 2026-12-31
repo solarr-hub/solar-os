@@ -317,6 +317,22 @@ tr:hover td { background: rgba(255,255,255,0.02); }
 .view { display: none; }
 .view.active { display: block; }
 
+/* Auth / First-Boot Setup Overlay */
+.auth-overlay {
+  position: fixed; inset: 0; z-index: 200;
+  background: radial-gradient(circle at 50% 25%, rgba(245, 158, 11, 0.08), var(--bg) 58%);
+  display: none; align-items: center; justify-content: center; padding: 20px;
+}
+.auth-overlay.open { display: flex; }
+.auth-card {
+  width: 100%; max-width: 410px; background: var(--card); border: 1px solid var(--border-strong);
+  border-radius: 14px; padding: 24px; box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+}
+.auth-logo { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-weight: 700; font-size: 17px; }
+.auth-logo svg { width: 28px; height: 28px; }
+.auth-sub { color: var(--muted); font-size: 12.5px; line-height: 1.5; margin-bottom: 16px; }
+.auth-err { color: #f87171; font-size: 12px; margin-bottom: 10px; display: none; }
+
 @media (max-width: 1080px) {
   .gauge-grid { grid-template-columns: repeat(2, 1fr); }
   .chart-grid, .grid-2 { grid-template-columns: 1fr; }

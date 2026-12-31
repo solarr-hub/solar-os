@@ -20,6 +20,13 @@ CREATE TABLE IF NOT EXISTS settings (
   value_json TEXT NOT NULL,
   updated_at DATETIME NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at DATETIME NOT NULL,
+  expires_at DATETIME NOT NULL
+);
 `
 
 // DB wraps the pure-Go SQLite connection pool for solar-hub.
