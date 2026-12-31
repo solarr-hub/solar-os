@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SolarOS Phase 0 â€” Pure Debian Bootstrapper (Hub or Worker Node)
+# SolarOS Phase 0 Ã¢â‚¬â€ Pure Debian Bootstrapper (Hub or Worker Node)
 # Safe, idempotent setup for Debian 12/13 VMs, laptops, AI PCs, and servers.
 set -euo pipefail
 

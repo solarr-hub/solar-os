@@ -1,0 +1,11 @@
+schema_version: 1
+id: uptime-kuma
+name: "Uptime Kuma"
+category: monitoring
+tier: 2
+description: "Instant Discord/ntfy uptime alerts if any node, app, or tunnel goes offline."
+image: "louislam/uptime-kuma:1"
+port: 3001
+preferred_node_role: storage-hub
+expose_public_default: false
+default_subdomain: status

@@ -1,0 +1,10 @@
+schema_version: 1
+id: scrutiny
+name: "Scrutiny"
+category: monitoring
+tier: 2
+description: "Hard drive SMART health monitoring, historical wear trends, and early failure alerts."
+image: "ghcr.io/analogj/scrutiny:master-omnibus"
+port: 8084
+preferred_node_role: storage-hub
+expose_public_default: false

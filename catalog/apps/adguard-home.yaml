@@ -1,0 +1,10 @@
+schema_version: 1
+id: adguard-home
+name: "AdGuard Home"
+category: networking
+tier: 2
+description: "Network-wide ad & tracker blocker plus automatic local Split-DNS for *.yourdomain.com."
+image: "adguard/adguardhome:latest"
+port: 3053
+preferred_node_role: storage-hub
+expose_public_default: false

@@ -1,0 +1,11 @@
+schema_version: 1
+id: messer-swipe
+name: "Messer Swipe (Swiparr)"
+category: media
+tier: 2
+description: "Tinder-style swiping with friends & family on your Jellyfin library to pick what to watch tonight."
+image: "ghcr.io/m3ss3r/swiparr:latest"
+port: 3008
+preferred_node_role: storage-hub
+expose_public_default: false
+default_subdomain: swipe

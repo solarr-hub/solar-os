@@ -1,0 +1,14 @@
+[Unit]
+Description=SolarOS Local AI NAS Search & HIVE Coordinator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/solaros/ai-engine/indexer
+ExecStart=/usr/bin/python3 /opt/solaros/ai-engine/indexer/server.py --listen 127.0.0.1 --port 7075 --db /var/lib/solaros/solar-ai.db
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -40,7 +40,29 @@ solar-os/
 
 ---
 
-## Phase 0 Quickstart (Silent 2-VM Local Test)
+## Testing SolarOS Right Now (2 Easy Ways)
+
+### Option 1: Test the Real Bootable ISO in a Proxmox VE VM *(Recommended)*
+Every push to `main` builds a real hybrid UEFI + BIOS Debian ISO via GitHub Actions and publishes it to the rolling **`preview-latest`** release:
+1. In **Proxmox VE** → click your ISO storage (e.g., `local`) → **ISO Images** → **Download from URL**:
+   ```text
+   https://github.com/solarr-hub/solar-os/releases/download/preview-latest/solaros-amd64.iso
+   ```
+2. Create a VM: **2+ vCPU**, **4 GB+ RAM**, **20 GB+ boot disk** (plus optional extra virtual disks to test ZFS RAID pools!), attach `solaros-amd64.iso`, and click **Start**.
+3. Wait ~4–6 minutes for the unattended installer to finish & reboot → the VM console prints your live URL:
+   - **Command Deck:** `http://<vm-ip>:7070`
+   - **Custom Media UI:** `http://<vm-ip>:7070/watch`
+   - **SSH:** `solar` / `solar`
+
+### Option 2: Instant Silent Local Preview on Windows (Zero VM Required)
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run-local-preview.ps1
+```
+Then open `http://localhost:7070` (Command Deck) and `http://localhost:7070/watch` (Custom Media UI).
+
+---
+
+## Phase 0 Manual Debian Quickstart (2-VM Cluster)
 
 Test the entire Phase 0 cluster quietly on two Debian 12/13 VMs (VirtualBox, Hyper-V, VMware, or QEMU):
 

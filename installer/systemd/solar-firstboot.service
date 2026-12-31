@@ -1,0 +1,13 @@
+[Unit]
+Description=SolarOS First-Boot Provisioner
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/solaros/.firstboot-complete
+
+[Service]
+Type=oneshot
+ExecStart=/opt/solaros/installer/firstboot.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

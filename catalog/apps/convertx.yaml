@@ -1,0 +1,11 @@
+schema_version: 1
+id: convertx
+name: "ConvertX"
+category: productivity
+tier: 2
+description: "Self-hosted local file converter supporting over 1,000 formats with zero cloud uploads."
+image: "ghcr.io/c4illin/convertx:latest"
+port: 3007
+preferred_node_role: storage-hub
+expose_public_default: false
+default_subdomain: convert

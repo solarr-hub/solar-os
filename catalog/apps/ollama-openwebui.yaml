@@ -1,0 +1,12 @@
+schema_version: 1
+id: ollama-openwebui
+name: "Ollama + Open WebUI"
+category: ai
+tier: 2
+description: "Private local ChatGPT running on your AI PC GPU node with zero monthly subscriptions."
+image: "ghcr.io/open-webui/open-webui:main"
+port: 3000
+preferred_node_role: ai-compute
+expose_public_default: false
+default_subdomain: ai
+gpu_passthrough: auto

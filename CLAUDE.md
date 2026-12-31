@@ -95,8 +95,10 @@ bash -n installer/bootstrap.sh
 2. **Respect Phase Gates:** Do not implement Phase *N+1* tickets until all Phase *N* tickets are checked `[x]` and their acceptance criteria pass CI.
 3. **Current Status:**
    - `[x]` Architecture Docs 01–05 & `CLAUDE.md` finalized
-   - `[x]` `P0-01`: Repo initialized, CI green (`go test -race`, cross-compile `amd64`/`arm64`, Compose + bash validation)
-   - `[x]` `P0-02`: Working `solar-hub` & `solar-agent` pairing + heartbeat prototype (`internal/cluster`, `cmd/solar-hub`, `cmd/solar-agent`)
-   - `[x]` `P0-03`: Declarative `media-suite` Docker Compose stack + `installer/bootstrap.sh` + `solar-seed.example.yaml`
-   - `[ ]` **NEXT UP — `P0-04`:** Implement **Automatic `*arr` / Jellyfin / qBittorrent API Cross-Wirer** (`internal/apps/autowire.go`) + **Solar Seed Exporter/Importer** (`internal/seed/seed.go`), then validate end-to-end on a 2-VM quiet Debian cluster (`P0-05`).
+   - `[x]` **Phase 0 (`P0-01`..`P0-04`)**: Repo + CI + Cluster Pairing + Media Stack + Automatic API Cross-Wirer (`internal/apps/autowire.go`) + Argon2id/AES-256-GCM Encrypted Solar Seed (`internal/seed/seed.go`)
+   - `[x]` **Phase 1 Core Engines**: Pure-Go SQLite (`internal/db`), Smart Storage/RAID/SMR/520B-SAS (`internal/storage`), 20-Point Diagnostics & PowerEdge Advisories (`internal/health`), 1-Click Cloudflare Tunnel + PIN/Smart TV Approval (`internal/ingress`), ZFS-Safe Update Gate (`internal/updates`), 3-Tier Catalog (17 Tier 2 YAML blueprints), Embedded Obsidian/Solar Command Deck UI (`cmd/solar-hub/ui/index.html`)
+   - `[x]` **Phase 2 Core Engines**: Custom Media UI over Jellyfin REST API (`cmd/solar-hub/ui/media.html`), Rip Cleaner (`internal/ripcleaner`), 20+ Game Blueprints + Live Modrinth API v2 (`internal/arcade`)
+   - `[x]` **Phase 3 Core Engines**: Incus Curated + Any-ISO Engine & 4-Point Dynamic VFIO GPU Passthrough (`internal/vms`), Unattended Hybrid UEFI+BIOS Bootable Debian ISO Builder (`installer/build-iso.sh`, `preseed.cfg`, `firstboot.sh`, `.github/workflows/build-iso.yml`)
+   - `[x]` **Phase 4 Core Engines**: Local AI NAS Hybrid RRF Search + Force Re-Index + Duplicate Finder (`ai-engine/indexer`), Windows/Linux HIVE Offload Worker w/ Gaming Auto-Pause (`ai-engine/hive-worker`), Encrypted Non-Destructive Buddy Backup (`internal/backup`)
+   - `[ ]` **NEXT UP (Live Hardware & Proxmox VM Integration):** Boot `solaros-amd64.iso` inside a Proxmox VM (`P0-05`), wire live host execution hooks (replacing preview sample disk/GPU data in `cmd/solar-hub` with live `lsblk`/`smartctl`/`/sys/kernel/iommu_groups`/`docker compose`/`incus` invocations), add WebSocket live console streaming, and run production PowerEdge + AI PC cluster rollout (`P4-04`).
 4. Update the checklist in `docs/05_anti_graveyard_roadmap_and_mvp.md` and Section 6 of `CLAUDE.md` at the end of every completed milestone!

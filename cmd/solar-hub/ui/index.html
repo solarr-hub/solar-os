@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SolarOS — Command Deck</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090d14; --surface: #111827; --surface2: #182235; --border: #1f2a3d;
+      --text: #f1f5f9; --muted: #94a3b8; --dim: #64748b;
+      --accent: #f59e0b; --accent2: #ea580c;
+      --ok: #22c55e; --warn: #eab308; --fail: #ef4444; --info: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); display: flex; min-height: 100vh; }
+    aside { width: 240px; background: #0c121e; border-right: 1px solid var(--border); padding: 1.25rem 0.9rem; display: flex; flex-direction: column; gap: 0.35rem; flex-shrink: 0; }
+    .brand { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.7rem 1.1rem; font-size: 1.25rem; font-weight: 800; letter-spacing: -0.02em; }
+    .sun { width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent2)); box-shadow: 0 0 18px rgba(245,158,11,0.45); }
+    .nav-btn { background: transparent; color: var(--muted); border: 0; text-align: left; padding: 0.62rem 0.8rem; border-radius: 9px; font-size: 0.9rem; font-weight: 600; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+    .nav-btn:hover { background: var(--surface); color: var(--text); }
+    .nav-btn.active { background: rgba(245,158,11,0.14); color: var(--accent); border: 1px solid rgba(245,158,11,0.28); }
+    .media-link { margin-top: auto; background: linear-gradient(135deg, rgba(245,158,11,0.18), rgba(234,88,12,0.18)); border: 1px solid rgba(245,158,11,0.35); color: var(--accent); text-decoration: none; text-align: center; padding: 0.7rem; border-radius: 10px; font-weight: 700; font-size: 0.88rem; }
+    main { flex: 1; padding: 1.75rem 2.2rem; overflow-y: auto; max-width: 1320px; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 1.55rem; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 0.88rem; margin-top: 0.25rem; }
+    .btn { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #090d14; border: 0; border-radius: 9px; padding: 0.6rem 1.05rem; font-weight: 700; cursor: pointer; font-size: 0.86rem; }
+    .btn.secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+    .btn.sm { padding: 0.38rem 0.7rem; font-size: 0.78rem; }
+    .btn:hover { opacity: 0.92; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 1rem; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(430px, 1fr)); gap: 1rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 1.15rem; }
+    .card h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+    .badge { font-size: 0.7rem; font-weight: 700; padding: 0.2rem 0.55rem; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em; }
+    .online, .pass, .approved { background: rgba(34,197,94,0.16); color: var(--ok); }
+    .sleeping, .warn, .pending { background: rgba(234,179,8,0.16); color: var(--warn); }
+    .offline, .fail, .blocked { background: rgba(239,68,68,0.16); color: var(--fail); }
+    .info { background: rgba(56,189,248,0.16); color: var(--info); }
+    .meta { color: var(--muted); font-size: 0.84rem; line-height: 1.55; }
+    .mono { font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 0.8rem; background: #090d14; border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem 0.8rem; color: #fde68a; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+    input, select, textarea { background: #090d14; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 0.55rem 0.75rem; font-size: 0.88rem; width: 100%; font-family: inherit; }
+    .form-row { display: flex; gap: 0.6rem; margin: 0.75rem 0; align-items: center; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+    .stat-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.85rem; margin-bottom: 1.25rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0.95rem 1.1rem; }
+    .stat .val { font-size: 1.45rem; font-weight: 800; margin-top: 0.2rem; }
+    .pill { display: inline-block; padding: 0.16rem 0.5rem; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); font-size: 0.74rem; color: var(--muted); margin: 0.15rem 0.25rem 0.15rem 0; }
+    @media (max-width: 820px) { body { flex-direction: column; } aside { width: 100%; flex-direction: row; flex-wrap: wrap; } }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand"><div class="sun"></div><span>Solar<span style="color:var(--accent)">OS</span></span></div>
+    <button class="nav-btn active" data-tab="cluster">Cluster & Nodes</button>
+    <button class="nav-btn" data-tab="storage">Storage & RAID</button>
+    <button class="nav-btn" data-tab="apps">Apps & Stacks</button>
+    <button class="nav-btn" data-tab="arcade">Game Servers</button>
+    <button class="nav-btn" data-tab="vms">VMs & GPU Passthrough</button>
+    <button class="nav-btn" data-tab="anywhere">Solar Anywhere</button>
+    <button class="nav-btn" data-tab="health">Hardware Health</button>
+    <button class="nav-btn" data-tab="ai">Local AI Search</button>
+    <button class="nav-btn" data-tab="backup">Buddy Backup & Seed</button>
+    <a class="media-link" href="/watch">Open Custom Media UI &rarr;</a>
+  </aside>
+
+  <main>
+    <!-- 1. CLUSTER -->
+    <section id="tab-cluster" class="tab active">
+      <div class="topbar">
+        <div>
+          <h1>Solar System Cluster</h1>
+          <div class="sub">Pure Debian + OpenZFS + Incus + Docker · Sleep-Safe Multi-Device Mesh (Zero Paid Nags)</div>
+        </div>
+        <button class="btn" id="mintBtn">+ Add Device to Cluster</button>
+      </div>
+      <div class="stat-bar" id="clusterStats"></div>
+      <div id="tokenBox" class="mono" style="display:none;margin-bottom:1rem;"></div>
+      <div id="nodesGrid" class="grid"></div>
+    </section>
+
+    <!-- 2. STORAGE -->
+    <section id="tab-storage" class="tab">
+      <div class="topbar">
+        <div>
+          <h1>Storage Engine & Smart RAID</h1>
+          <div class="sub">Auto-detects ZFS Mirror/RAIDZ1/RAIDZ2 vs FlexPool, flags SMR drives & 520-byte PowerEdge SAS drives</div>
+        </div>
+        <button class="btn" id="simPoolBtn">Evaluate Recommended Pool</button>
+      </div>
+      <div id="poolRecBox" class="card" style="margin-bottom:1rem;"></div>
+      <div id="disksGrid" class="grid"></div>
+    </section>
+
+    <!-- 3. APPS & STACKS -->
+    <section id="tab-apps" class="tab">
+      <div class="topbar">
+        <div>
+          <h1>Curated Stacks & 3-Tier App Catalog</h1>
+          <div class="sub">First-Boot Quick-Setup Stacks + YAML Catalog + Paste Any Docker Compose with ZFS Rollbacks</div>
+        </div>
+        <button class="btn secondary" id="ripDemoBtn">Test Rip Cleaner</button>
+      </div>
+      <div id="ripBox" class="card" style="display:none;margin-bottom:1rem;">
+        <h3>Deterministic DVD / Blu-ray Rip Cleaner</h3>
+        <div class="form-row">
+          <input id="ripInput" value="The.Matrix.1999.AMZN.1080p.BluRay.x265.DDP5.1-FLUX.mkv" />
+          <button class="btn" style="width:auto;" id="runRipBtn">Clean</button>
+        </div>
+        <div id="ripOut" class="mono"></div>
+      </div>
+      <div class="card" style="margin-bottom:1rem;border-color:rgba(245,158,11,0.35);">
+        <div class="row">
+          <div>
+            <h3>Tier 1 Quick-Setup Stack: Full Media Suite (Auto-Wired)</h3>
+            <div class="meta">Jellyfin Core + Fladder/Custom UI + Seerr + Prowlarr/Radarr/Sonarr/Lidarr/Bazarr + Profilarr + qBittorrent/qui behind Gluetun WireGuard Kill-Switch + Byparr + Unpackerr + Pinchflat + ARM. All you connect is your VPN .conf &amp; indexers.</div>
+          </div>
+          <span class="badge online">Ready</span>
+        </div>
+      </div>
+      <div id="appsGrid" class="grid"></div>
+    </section>
+
+    <!-- 4. ARCADE -->
+    <section id="tab-arcade" class="tab">
+      <div class="topbar">
+        <div>
+          <h1>Game Servers & 1-Click Mod Browser</h1>
+          <div class="sub">20+ Declarative Templates · Modrinth / CurseForge / Workshop · Instant Pre-Mod ZFS Snapshots</div>
+        </div>
+      </div>
+      <div class="card" style="margin-bottom:1rem;">
+        <h3>Live Modrinth Mod Search (Minecraft Fabric 1.21.4)</h3>
+        <div class="form-row">
+          <input id="modQuery" placeholder="Search Modrinth mods (e.g. sodium, lithium, create)..." value="sodium" />
+          <button class="btn" style="width:auto;" id="searchModBtn">Search Modrinth</button>
+        </div>
+        <div id="modResults" class="grid" style="margin-top:0.75rem;"></div>
+      </div>
+      <div id="gamesGrid" class="grid"></div>
+    </section>
+
+    <!-- 5. VMS & GPU -->
+    <section id="tab-vms" class="tab">
+      <div class="topbar">
+        <div>
+          <h1>Incus Any-VM Catalog & 1-Click GPU Passthrough</h1>
+          <div class="sub">Curated 1-click OS templates OR paste ANY .iso URL · Dynamic Shared-Container &harr; Dedicated-VM VFIO</div>
+        </div>
+      </div>
+      <div class="card" style="margin-bottom:1rem;">
+        <h3>1-Click GPU Passthrough Safety Check (4-Point IOMMU Guardrail)</h3>
+        <div id="gpuCards" class="grid" style="margin-top:0.75rem;"></div>
+      </div>
+      <div class="card" style="margin-bottom:1rem;">
+        <h3>Install ANY OS / Custom ISO</h3>
+        <div class="form-row">
+          <input id="isoInput" placeholder="Paste any .iso filename or URL (e.g. https://.../Win11_24H2_x64.iso or archlinux.iso)" value="https://download.bazzite.gg/bazzite-stable-amd64.iso" />
+          <button class="btn" style="width:auto;" id="detectIsoBtn">Auto-Configure VM</button>
+        </div>
+        <div id="isoResult" class="mono" style="display:none;"></div>
+      </div>
+      <div id="vmsGrid" class="grid"></div>
+    </section>
+
+    <!-- 6. SOLAR ANYWHERE -->
+    <section id="tab-anywhere" class="tab">
+      <div class="topbar">
+        <div>
+          <h1>Solar Anywhere — 1-Click Domains & Remote Access</h1>
+          <div class="sub">Free 1-Click Cloudflare Tunnels OR Uncapped Self-Hosted Pangolin Relay · Default PIN Gate · Smart TV Approval</div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Route Safety & 1-Click Domain Validator</h3>
+          <div class="meta">Sensitive admin &amp; *arr apps are locked private by default and refuse unauthenticated public exposure.</div>
+          <div class="form-row">
+            <select id="routeApp"><option>jellyfin</option><option>immich</option><option>qbittorrent</option><option>radarr</option><option>solar-hub</option></select>
+            <select id="routeAuth"><option value="pin">6-Digit PIN Gate</option><option value="passkey">Pocket ID Passkey</option><option value="none">No Auth (Unsafe)</option></select>
+            <button class="btn" style="width:auto;" id="checkRouteBtn">Validate</button>
+          </div>
+          <div id="routeOut" class="mono" style="display:none;"></div>
+        </div>
+        <div class="card">
+          <h3>Smart TV / Console Device Approval Queue</h3>
+          <div class="meta">Headless devices (Apple TV, Roku, Xbox) appear here for 1-tap approval—zero VPN app needed on your TV.</div>
+          <div id="devicesList" style="margin-top:0.75rem;"></div>
+          <button class="btn secondary sm" style="margin-top:0.7rem;" id="simTvBtn">Simulate Smart TV Connect</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. HEALTH & UPDATES -->
+    <section id="tab-health" class="tab">
+      <div class="topbar">
+        <div>
+          <h1>20-Point Hardware Diagnostics & Free ZFS-Safe Updates</h1>
+          <div class="sub">Monitors SMART, NVMe wear, CPU/GPU/HDD temps, PowerEdge ECC RAM &amp; iDRAC fans, UPS, and ZFS kernel safety</div>
+        </div>
+        <button class="btn" id="runDiagBtn">Run 20-Point Diagnostics</button>
+      </div>
+      <div id="diagSummary" class="stat-bar"></div>
+      <div id="diagGrid" class="grid"></div>
+    </section>
+
+    <!-- 8. AI SEARCH -->
+    <section id="tab-ai" class="tab">
+      <div class="topbar">
+        <div>
+          <h1>Clustered Local AI NAS Search (+ HIVE AI PC Offload)</h1>
+          <div class="sub">Deterministic Hybrid Search (BM25 + Dense Vector RRF + Immich) · Force Re-Index · Auto-Pauses When Gaming</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="form-row">
+          <input id="aiQuery" placeholder="Search photos, receipts, PDFs, or videos in natural language (e.g. 'Christmas tree' or 'apartment pet policy')..." />
+          <button class="btn" style="width:auto;" id="aiSearchBtn">Hybrid Search</button>
+        </div>
+        <div id="aiOut" class="meta" style="margin-top:0.75rem;">Connects live to <code>solar-ai-indexer</code> (:7075) on your Hub and dispatches heavy indexing batches to your AI PC HIVE worker over LAN.</div>
+      </div>
+    </section>
+
+    <!-- 9. BUDDY BACKUP & SOLAR SEED -->
+    <section id="tab-backup" class="tab">
+      <div class="topbar">
+        <div>
+          <h1>Encrypted Buddy Backup & Reformat-Proof Solar Seed</h1>
+          <div class="sub">Client-side AES-256-GCM encryption · Non-Destructive Folder Restores · Printable Emergency Recovery Kit</div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Export Encrypted Solar Seed + Recovery Kit</h3>
+          <div class="meta">Wipe your OS drive anytime, boot SolarOS ISO, upload <code>solar-seed.enc</code>, and rebuild your entire cluster in minutes.</div>
+          <div class="form-row">
+            <input id="seedPass" type="password" placeholder="Enter strong Recovery Passphrase..." value="solar-demo-passphrase" />
+            <button class="btn" style="width:auto;" id="genSeedBtn">Generate Kit</button>
+          </div>
+          <div id="seedKitOut" class="mono" style="display:none;"></div>
+        </div>
+        <div class="card">
+          <h3>Non-Destructive Buddy Folder Restore Preview</h3>
+          <div class="meta">Restoring a folder always creates a new timestamped directory—never overwrites live data!</div>
+          <div class="form-row">
+            <input id="restoreFolder" value="photos" />
+            <button class="btn secondary" style="width:auto;" id="previewRestoreBtn">Preview Safe Path</button>
+          </div>
+          <div id="restoreOut" class="mono" style="display:none;"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const tabs = document.querySelectorAll('.nav-btn');
+    tabs.forEach(b => b.addEventListener('click', () => {
+      tabs.forEach(x => x.classList.remove('active'));
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      b.classList.add('active');
+      document.getElementById('tab-' + b.dataset.tab).classList.add('active');
+    }));
+
+    async function loadCluster() {
+      const data = await (await fetch('/api/v1/cluster/nodes')).json();
+      const nodes = data.nodes || [];
+      const cores = nodes.reduce((a, n) => a + (n.hardware.cpu_cores || 0), 0);
+      const online = nodes.filter(n => n.status === 'online').length;
+      document.getElementById('clusterStats').innerHTML =
+        `<div class="stat"><div class="meta">Cluster Nodes</div><div class="val">${nodes.length}</div></div>` +
+        `<div class="stat"><div class="meta">Online Now</div><div class="val" style="color:var(--ok)">${online}</div></div>` +
+        `<div class="stat"><div class="meta">Total CPU Cores</div><div class="val">${cores}</div></div>` +
+        `<div class="stat"><div class="meta">License &amp; Updates</div><div class="val" style="color:var(--accent)">100% Free</div></div>`;
+      document.getElementById('nodesGrid').innerHTML = nodes.map(n => {
+        const gpus = (n.hardware.gpus || []).map(g => g.name).join(', ') || 'Integrated / None';
+        const mem = n.hardware.memory_total_mb ? (n.hardware.memory_total_mb / 1024).toFixed(1) + ' GB RAM' : 'Detected on Linux';
+        return `<div class="card"><div class="row"><h3>${n.hostname}</h3><span class="badge ${n.status}">${n.status}</span></div>` +
+          `<div class="meta">Role: <b>${n.role}</b> · ${n.hardware.os}/${n.hardware.arch}<br>CPU: ${n.hardware.cpu_cores} cores · ${mem}<br>GPUs: ${gpus}<br>Address: ${n.address || 'local'}</div></div>`;
+      }).join('');
+    }
+
+    document.getElementById('mintBtn').addEventListener('click', async () => {
+      const tok = await (await fetch('/api/v1/cluster/tokens', { method: 'POST' })).json();
+      const box = document.getElementById('tokenBox');
+      box.style.display = 'block';
+      box.textContent = `Join another PC/Laptop/AI Node:\nsolar-agent --hub ${location.origin} --token ${tok.token} --role ai-compute`;
+    });
+
+    async function loadStorage() {
+      const data = await (await fetch('/api/v1/storage/recommendation')).json();
+      document.getElementById('poolRecBox').innerHTML = `<div class="row"><h3>Recommended Layout: ${data.recommendation.title}</h3><span class="badge online">${data.recommendation.pool_type}</span></div><div class="meta">${data.recommendation.summary}</div>`;
+      document.getElementById('disksGrid').innerHTML = (data.disks || []).map(d =>
+        `<div class="card"><div class="row"><h3>${d.device} · ${d.model}</h3><span class="badge ${d.needs_512_reformat || d.is_smr ? 'warn' : 'pass'}">${d.sector_size}B ${d.is_ssd ? 'SSD' : 'HDD'}</span></div>` +
+        `<div class="meta">Size: ${(d.size_bytes/1e12).toFixed(1)} TB · Temp: ${d.temperature_c || 34}&deg;C · SMART: ${d.smart_healthy ? 'Healthy' : 'FAIL'}</div>` +
+        `${(d.warnings || []).map(w => `<div class="pill" style="color:var(--warn)">${w}</div>`).join('')}</div>`
+      ).join('');
+    }
+
+    async function loadCatalog() {
+      const data = await (await fetch('/api/v1/catalog')).json();
+      document.getElementById('appsGrid').innerHTML = (data.apps || []).map(a =>
+        `<div class="card"><div class="row"><h3>${a.name}</h3><span class="badge info">${a.category}</span></div>` +
+        `<div class="meta">${a.description}</div>` +
+        `<div style="margin-top:0.6rem"><span class="pill">Node: ${a.preferred_node_role || 'storage-hub'}</span>${a.default_subdomain ? `<span class="pill">${a.default_subdomain}.yourdomain.com</span>` : ''}<span class="pill">Port ${a.port || 'auto'}</span></div></div>`
+      ).join('');
+      document.getElementById('gamesGrid').innerHTML = (data.games || []).map(g =>
+        `<div class="card"><div class="row"><h3>${g.name}</h3><span class="badge online">${g.protocol.toUpperCase()} :${g.default_port}</span></div>` +
+        `<div class="meta">${g.description}</div>` +
+        `<div style="margin-top:0.55rem"><span class="pill">RAM: ${(g.recommended_ram_mb/1024).toFixed(0)} GB rec</span><span class="pill">Mods: ${g.mod_source || 'none'}</span></div></div>`
+      ).join('');
+    }
+
+    async function loadVMs() {
+      const data = await (await fetch('/api/v1/vms/catalog')).json();
+      document.getElementById('vmsGrid').innerHTML = (data.templates || []).map(v =>
+        `<div class="card"><div class="row"><h3>${v.name}</h3><span class="badge info">${v.category}</span></div>` +
+        `<div class="meta">${v.description}</div>` +
+        `<div style="margin-top:0.55rem"><span class="pill">${v.default_cpus} vCPU</span><span class="pill">${(v.default_ram_mb/1024).toFixed(0)} GB RAM</span><span class="pill">${v.default_disk_gb} GB Disk</span>${v.require_tpm ? '<span class="pill">Auto TPM 2.0</span>' : ''}</div></div>`
+      ).join('');
+      document.getElementById('gpuCards').innerHTML = (data.gpus || []).map(g =>
+        `<div class="card"><div class="row"><h3>${g.label}</h3><span class="badge ${g.safe_for_passthrough ? 'pass' : 'fail'}">${g.safe_for_passthrough ? 'Isolated &amp; Safe' : 'Blocked'}</span></div>` +
+        `<div class="meta">PCI: ${g.primary_address} (Group ${g.iommu_group}) · Companions: ${(g.companion_addresses || []).join(', ') || 'None'}<br>Mode: <b>${g.current_mode}</b>${g.block_reason ? '<br><span style="color:var(--fail)">' + g.block_reason + '</span>' : ''}</div></div>`
+      ).join('');
+    }
+
+    async function loadDiagnostics() {
+      const rep = await (await fetch('/api/v1/diagnostics/run', { method: 'POST' })).json();
+      document.getElementById('diagSummary').innerHTML =
+        `<div class="stat"><div class="meta">Overall Health</div><div class="val"><span class="badge ${rep.overall_status}">${rep.overall_status}</span></div></div>` +
+        `<div class="stat"><div class="meta">Passed</div><div class="val" style="color:var(--ok)">${rep.pass_count}</div></div>` +
+        `<div class="stat"><div class="meta">Warnings</div><div class="val" style="color:var(--warn)">${rep.warn_count}</div></div>` +
+        `<div class="stat"><div class="meta">Failures</div><div class="val" style="color:var(--fail)">${rep.fail_count}</div></div>`;
+      document.getElementById('diagGrid').innerHTML = (rep.checks || []).map(c =>
+        `<div class="card"><div class="row"><h3>${c.name}</h3><span class="badge ${c.status}">${c.status}</span></div>` +
+        `<div class="meta">${c.summary}${c.action ? '<br><b style="color:var(--accent)">Action:</b> ' + c.action : ''}</div></div>`
+      ).join('');
+    }
+
+    document.getElementById('ripDemoBtn').addEventListener('click', () => {
+      const b = document.getElementById('ripBox');
+      b.style.display = b.style.display === 'none' ? 'block' : 'none';
+    });
+    document.getElementById('runRipBtn').addEventListener('click', async () => {
+      const name = document.getElementById('ripInput').value;
+      const res = await (await fetch('/api/v1/ripcleaner/preview', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({filename: name}) })).json();
+      document.getElementById('ripOut').textContent = JSON.stringify(res, null, 2);
+    });
+    document.getElementById('searchModBtn').addEventListener('click', async () => {
+      const q = document.getElementById('modQuery').value;
+      const res = await (await fetch('/api/v1/arcade/mods/search?loader=fabric&version=1.21.4&q=' + encodeURIComponent(q))).json();
+      document.getElementById('modResults').innerHTML = (res.hits || []).map(m =>
+        `<div class="card"><div class="row"><h3>${m.title}</h3><span class="badge online">${(m.downloads/1e6).toFixed(1)}M dl</span></div><div class="meta">${m.description}</div></div>`
+      ).join('') || `<div class="meta">${res.error || 'No mods found.'}</div>`;
+    });
+    document.getElementById('detectIsoBtn').addEventListener('click', async () => {
+      const iso = document.getElementById('isoInput').value;
+      const res = await (await fetch('/api/v1/vms/detect-iso', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({iso}) })).json();
+      const el = document.getElementById('isoResult'); el.style.display = 'block';
+      el.textContent = JSON.stringify(res, null, 2);
+    });
+    document.getElementById('checkRouteBtn').addEventListener('click', async () => {
+      const app = document.getElementById('routeApp').value;
+      const auth = document.getElementById('routeAuth').value;
+      const res = await (await fetch('/api/v1/ingress/validate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({app, mode: 'cloudflare-tunnel', auth_mode: auth}) })).json();
+      const el = document.getElementById('routeOut'); el.style.display = 'block';
+      el.textContent = JSON.stringify(res, null, 2);
+    });
+    document.getElementById('simTvBtn').addEventListener('click', async () => {
+      await fetch('/api/v1/ingress/devices/request', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({label: 'Living Room Apple TV 4K', fingerprint: 'atv-4k-livingroom'}) });
+      loadDevices();
+    });
+    async function loadDevices() {
+      const data = await (await fetch('/api/v1/ingress/devices')).json();
+      document.getElementById('devicesList').innerHTML = (data.devices || []).map(d =>
+        `<div class="row" style="padding:0.45rem 0;border-bottom:1px solid var(--border)"><div><b>${d.label}</b> <span class="badge ${d.status}">${d.status}</span></div>` +
+        `<div><button class="btn sm" onclick="setDev('${d.fingerprint}','approved')">Approve</button> <button class="btn secondary sm" onclick="setDev('${d.fingerprint}','blocked')">Block</button></div></div>`
+      ).join('') || '<div class="meta">No devices waiting.</div>';
+    }
+    window.setDev = async (fp, status) => {
+      await fetch('/api/v1/ingress/devices/status', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({fingerprint: fp, status}) });
+      loadDevices();
+    };
+    document.getElementById('genSeedBtn').addEventListener('click', async () => {
+      const pass = document.getElementById('seedPass').value;
+      const res = await (await fetch('/api/v1/seed/preview', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({passphrase: pass}) })).json();
+      const el = document.getElementById('seedKitOut'); el.style.display = 'block';
+      el.textContent = res.recovery_kit + '\nEncrypted Seed Size: ' + res.encrypted_bytes + ' bytes (Argon2id + AES-256-GCM)';
+    });
+    document.getElementById('previewRestoreBtn').addEventListener('click', async () => {
+      const folder = document.getElementById('restoreFolder').value;
+      const res = await (await fetch('/api/v1/backup/restore-preview?folder=' + encodeURIComponent(folder))).json();
+      const el = document.getElementById('restoreOut'); el.style.display = 'block';
+      el.textContent = 'Safe Non-Destructive Target:\n' + res.target_path;
+    });
+    document.getElementById('aiSearchBtn').addEventListener('click', async () => {
+      const q = document.getElementById('aiQuery').value;
+      const res = await (await fetch('/api/v1/ai/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({query: q}) })).json();
+      document.getElementById('aiOut').innerHTML = res.results ? `<div class="mono">${JSON.stringify(res.results, null, 2)}</div>` : `<span style="color:var(--warn)">${res.error || 'Start solar-ai-indexer on :7075 to search live shares.'}</span>`;
+    });
+
+    document.getElementById('simPoolBtn').addEventListener('click', loadStorage);
+    document.getElementById('runDiagBtn').addEventListener('click', loadDiagnostics);
+
+    loadCluster(); loadStorage(); loadCatalog(); loadVMs(); loadDiagnostics(); loadDevices();
+    setInterval(loadCluster, 4000);
+  </script>
+</body>
+</html>

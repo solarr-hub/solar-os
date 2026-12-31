@@ -1,0 +1,11 @@
+schema_version: 1
+id: wolf
+name: "Wolf (Games on Whales)"
+category: games
+tier: 2
+description: "Headless Docker GPU game streaming straight off your AI PC to any TV, phone, or laptop via Moonlight."
+image: "ghcr.io/games-on-whales/wolf:stable"
+port: 47989
+preferred_node_role: ai-compute
+expose_public_default: false
+gpu_passthrough: auto

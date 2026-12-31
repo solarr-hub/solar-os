@@ -1,0 +1,11 @@
+schema_version: 1
+id: romm
+name: "RomM"
+category: games
+tier: 2
+description: "Clean Netflix-style retro game ROM library and in-browser emulator."
+image: "rommapp/romm:latest"
+port: 8088
+preferred_node_role: storage-hub
+expose_public_default: false
+default_subdomain: retro

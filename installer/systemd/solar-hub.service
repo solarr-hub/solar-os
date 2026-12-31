@@ -1,0 +1,14 @@
+[Unit]
+Description=SolarOS Hub Control Plane & Command Deck UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/solaros
+ExecStart=/usr/local/bin/solar-hub --listen :7070 --db /var/lib/solaros/solar.db --state /var/lib/solaros/cluster-state.json --catalog /opt/solaros/catalog/apps --ai-url http://127.0.0.1:7075
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

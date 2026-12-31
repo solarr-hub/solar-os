@@ -1,0 +1,11 @@
+schema_version: 1
+id: pocket-id
+name: "Pocket ID"
+category: security
+tier: 2
+description: "Lightweight Passkey-only (FaceID / Windows Hello) Single Sign-On for all SolarOS apps."
+image: "ghcr.io/pocket-id/pocket-id:latest"
+port: 1411
+preferred_node_role: storage-hub
+expose_public_default: true
+default_subdomain: auth

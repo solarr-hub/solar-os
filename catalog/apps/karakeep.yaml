@@ -1,0 +1,11 @@
+schema_version: 1
+id: karakeep
+name: "Karakeep (Hoarder)"
+category: productivity
+tier: 2
+description: "Self-hosted AI bookmark, screenshot, and note saver that auto-tags everything you drop in."
+image: "ghcr.io/karakeep-app/karakeep:release"
+port: 3005
+preferred_node_role: storage-hub
+expose_public_default: false
+default_subdomain: save

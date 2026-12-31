@@ -1,0 +1,13 @@
+schema_version: 1
+id: immich
+name: "Immich"
+category: photos
+tier: 2
+description: "Self-hosted Google Photos replacement with mobile auto-backup and local AI search (ML auto-offloads to your AI PC node)."
+image: "ghcr.io/immich-app/immich-server:release"
+port: 2283
+preferred_node_role: storage-hub
+ml_offload_role: ai-compute
+expose_public_default: false
+default_subdomain: photos
+gpu_passthrough: auto

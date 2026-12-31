@@ -1,0 +1,10 @@
+schema_version: 1
+id: homebox
+name: "Homebox"
+category: productivity
+tier: 2
+description: "Simple home & homelab inventory, serial number, and warranty tracker."
+image: "ghcr.io/sysadminsmedia/homebox:latest"
+port: 7745
+preferred_node_role: storage-hub
+expose_public_default: false

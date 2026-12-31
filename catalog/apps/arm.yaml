@@ -1,0 +1,11 @@
+schema_version: 1
+id: arm
+name: "Automatic Ripping Machine (ARM)"
+category: media
+tier: 2
+description: "Insert a Blu-ray, DVD, or CD into your server drive to auto-rip straight into SolarOS Rip Cleaner & Jellyfin."
+image: "automaticrippingmachine/automatic-ripping-machine:latest"
+port: 8089
+preferred_node_role: storage-hub
+expose_public_default: false
+gpu_passthrough: auto

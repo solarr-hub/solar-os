@@ -1,0 +1,30 @@
+[
+  {
+    "id": "dell-perc-raid-mode",
+    "match_substring": "PERC H710",
+    "severity": "warn",
+    "title": "Dell PERC Hardware RAID Detected",
+    "recommendation": "OpenZFS requires direct HBA/IT-mode disk access. Flash your PERC controller to IT mode or enable HBA mode in iDRAC before creating ZFS pools."
+  },
+  {
+    "id": "dell-perc-h310-h730",
+    "match_substring": "PERC H730",
+    "severity": "warn",
+    "title": "Dell PERC H730 Detected",
+    "recommendation": "Switch the PERC H730 from RAID Mode to HBA Mode in System Setup -> Device Settings so ZFS can monitor SMART and protect against silent bit-rot."
+  },
+  {
+    "id": "ryzen-c-states",
+    "match_substring": "AMD Ryzen 1",
+    "severity": "warn",
+    "title": "First-Gen AMD Ryzen Idle C-State Advisory",
+    "recommendation": "Set Power Supply Idle Control to 'Typical Current Idle' in BIOS to prevent random Linux idle lockups."
+  },
+  {
+    "id": "realtek-r8125",
+    "match_substring": "RTL8125",
+    "severity": "info",
+    "title": "Realtek 2.5GbE NIC Detected",
+    "recommendation": "Ensure Debian backports kernel or r8125-dkms driver is active for stable 2.5 Gbps sustained transfers."
+  }
+]

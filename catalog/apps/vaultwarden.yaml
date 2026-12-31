@@ -1,0 +1,11 @@
+schema_version: 1
+id: vaultwarden
+name: "Vaultwarden"
+category: security
+tier: 2
+description: "Bitwarden-compatible self-hosted password manager written in Rust."
+image: "vaultwarden/server:latest"
+port: 8222
+preferred_node_role: storage-hub
+expose_public_default: false
+default_subdomain: vault

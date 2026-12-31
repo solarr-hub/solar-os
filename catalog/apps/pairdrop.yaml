@@ -1,0 +1,11 @@
+schema_version: 1
+id: pairdrop
+name: "PairDrop"
+category: files
+tier: 2
+description: "AirDrop-like instant local file sharing across phones, tablets, and PCs with zero signup."
+image: "lscr.io/linuxserver/pairdrop:latest"
+port: 3006
+preferred_node_role: storage-hub
+expose_public_default: false
+default_subdomain: drop

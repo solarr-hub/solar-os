@@ -1,0 +1,10 @@
+schema_version: 1
+id: peanut
+name: "PeaNUT (UPS Monitor)"
+category: monitoring
+tier: 2
+description: "Network UPS Tools battery dashboard for graceful ZFS power-outage shutdowns."
+image: "brandawg93/peanut:latest"
+port: 8085
+preferred_node_role: storage-hub
+expose_public_default: false
