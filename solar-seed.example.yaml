@@ -1,0 +1,91 @@
+# SolarOS Declarative Reformat-Recovery Seed ("Solar Seed")
+# Copy to solar-seed.yaml (gitignored) or export encrypted via SolarOS UI.
+# Wipe your OS drive -> boot SolarOS -> import this seed -> entire cluster & stacks rebuild automatically.
+
+schema_version: 1
+cluster:
+  name: "home-solar"
+  timezone: "America/Los_Angeles"
+  update_channel: "stable"
+  maintenance_window: "Sun 04:00"
+
+nodes:
+  - hostname: "solar-hub"
+    role: "storage-hub"
+    hardware_notes: "Dell PowerEdge primary storage & core services"
+    storage:
+      root_mount: "/mnt/solar"
+      pools:
+        - name: "tank"
+          type: "zfs-raidz1" # single | zfs-mirror | zfs-raidz1 | zfs-raidz2 | flexpool
+          import_existing: true
+
+  - hostname: "solar-ai"
+    role: "ai-compute"
+    hardware_notes: "Dedicated AI PC GPU node (can sleep/wake freely)"
+    workloads:
+      - "solar-ai-hive"
+      - "ollama"
+      - "wolf-streaming"
+
+ingress:
+  provider: "cloudflare-tunnel" # cloudflare-tunnel | solar-relay-pangolin | tailscale-only
+  domain: "yourdomain.com"
+  lan_split_dns: true
+  default_pin_gate: true
+  allowed_countries:
+    - "US"
+
+stacks:
+  media-suite:
+    enabled: true
+    node: "solar-hub"
+    vpn:
+      provider: "custom-wireguard" # proton | airvpn | mullvad | custom-wireguard
+      kill_switch: true
+    apps:
+      - jellyfin
+      - fladder
+      - seerr
+      - prowlarr
+      - radarr
+      - sonarr
+      - lidarr
+      - bazarr
+      - profilarr
+      - qbittorrent
+      - qui
+      - byparr
+      - unpackerr
+      - pinchflat
+    expose:
+      watch: "fladder"
+      request: "seerr"
+
+  photos-and-cloud:
+    enabled: false
+    node: "solar-hub"
+    apps:
+      - immich
+      - karakeep
+      - paperless-ngx
+      - homebox
+
+  security-and-health:
+    enabled: true
+    node: "solar-hub"
+    apps:
+      - pocket-id
+      - vaultwarden
+      - adguard-home
+      - beszel
+      - scrutiny
+      - peanut
+      - uptime-kuma
+
+buddy_backup:
+  enabled: false
+  encryption: "aes-256-gcm"
+  bandwidth_mode: "smart" # full | smart | custom
+  restore_mode: "non-destructive"
+  peers: []

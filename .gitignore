@@ -1,0 +1,31 @@
+# Binaries & builds
+/bin/
+/dist/
+*.exe
+*.iso
+*.img
+
+# Environment & secrets (never commit real tokens, VPN keys, or encrypted seeds)
+.env
+*.env.local
+*.conf
+*.enc
+solar-seed.yaml
+wg0.conf
+
+# Runtime state
+*.db
+*.db-wal
+*.db-shm
+cluster-state.json
+
+# Web / Node / Python
+node_modules/
+.svelte-kit/
+build/
+__pycache__/
+.venv/
+
+# OS clutter
+.DS_Store
+Thumbs.db

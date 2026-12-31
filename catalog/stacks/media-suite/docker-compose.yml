@@ -1,0 +1,213 @@
+# SolarOS Phase 0 — Unified Full Media Stack (TRaSH-Guides Hardlink Layout)
+# All download traffic in qBittorrent is strictly isolated through Gluetun's VPN kill-switch.
+
+networks:
+  solar-media:
+    driver: bridge
+
+services:
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: solar-gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TZ=${TZ}
+      - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER}
+      - VPN_TYPE=${VPN_TYPE}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/gluetun:/gluetun
+      - ${WIREGUARD_CONF_PATH}:/gluetun/wireguard/wg0.conf:ro
+    ports:
+      - "8080:8080" # qBittorrent WebUI (routed strictly via Gluetun)
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: solar-qbittorrent
+    network_mode: "service:gluetun"
+    depends_on:
+      - gluetun
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - WEBUI_PORT=8080
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/qbittorrent:/config
+      - ${SOLAR_DATA_ROOT}:/data
+    restart: unless-stopped
+
+  qui:
+    image: ghcr.io/autobrr/qui:latest
+    container_name: solar-qui
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/qui:/config
+    ports:
+      - "7476:7476"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: solar-jellyfin
+    user: "${PUID}:${PGID}"
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/jellyfin/config:/config
+      - ${SOLAR_APPDATA_ROOT}/jellyfin/cache:/cache
+      - ${SOLAR_DATA_ROOT}/media:/data/media:ro
+    ports:
+      - "8096:8096"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  seerr:
+    image: fallenbagel/jellyseerr:latest
+    container_name: solar-seerr
+    environment:
+      - TZ=${TZ}
+      - LOG_LEVEL=info
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/seerr:/app/config
+    ports:
+      - "5055:5055"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: solar-prowlarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/prowlarr:/config
+    ports:
+      - "9696:9696"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: solar-radarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/radarr:/config
+      - ${SOLAR_DATA_ROOT}:/data
+    ports:
+      - "7878:7878"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: solar-sonarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/sonarr:/config
+      - ${SOLAR_DATA_ROOT}:/data
+    ports:
+      - "8989:8989"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: solar-lidarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/lidarr:/config
+      - ${SOLAR_DATA_ROOT}:/data
+    ports:
+      - "8686:8686"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: solar-bazarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/bazarr:/config
+      - ${SOLAR_DATA_ROOT}/media:/data/media
+    ports:
+      - "6767:6767"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  profilarr:
+    image: santiagosayshey/profilarr:latest
+    container_name: solar-profilarr
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/profilarr:/config
+    ports:
+      - "6868:6868"
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  byparr:
+    image: ghcr.io/thephaseless/byparr:latest
+    container_name: solar-byparr
+    environment:
+      - TZ=${TZ}
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  unpackerr:
+    image: golift/unpackerr:latest
+    container_name: solar-unpackerr
+    user: "${PUID}:${PGID}"
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_DATA_ROOT}:/data
+    networks:
+      - solar-media
+    restart: unless-stopped
+
+  pinchflat:
+    image: ghcr.io/kieraneglin/pinchflat:latest
+    container_name: solar-pinchflat
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ${SOLAR_APPDATA_ROOT}/pinchflat:/config
+      - ${SOLAR_DATA_ROOT}/media/youtube:/downloads
+    ports:
+      - "8945:8945"
+    networks:
+      - solar-media
+    restart: unless-stopped

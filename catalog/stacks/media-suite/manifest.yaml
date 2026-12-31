@@ -1,0 +1,57 @@
+schema_version: 1
+id: media-suite
+name: "Full Media Stack"
+category: "media"
+description: "Auto-wired Jellyfin Core, Fladder, Seerr, *arr suite, qBittorrent + qui + Gluetun VPN kill-switch, Profilarr, Byparr, Unpackerr, and Pinchflat YouTube/Podcast archiver over a unified atomic hardlink /data mount."
+requires:
+  storage_root: "/mnt/solar/data"
+  vpn_wireguard_config: true
+  zfs_snapshot_on_update: true
+services:
+  - name: gluetun
+    role: vpn-gateway
+    expose_public: false
+  - name: qbittorrent
+    role: download-client
+    routed_via: gluetun
+    expose_public: false
+  - name: qui
+    role: qbittorrent-ui
+    expose_public: false
+  - name: jellyfin
+    role: media-server
+    gpu_passthrough: auto
+    default_subdomain: media
+  - name: fladder
+    role: media-frontend
+    default_subdomain: watch
+  - name: seerr
+    role: media-requests
+    default_subdomain: request
+  - name: prowlarr
+    role: indexer-manager
+    expose_public: false
+  - name: radarr
+    role: movies-manager
+    expose_public: false
+  - name: sonarr
+    role: tv-manager
+    expose_public: false
+  - name: lidarr
+    role: music-manager
+    expose_public: false
+  - name: bazarr
+    role: subtitle-manager
+    expose_public: false
+  - name: profilarr
+    role: profile-manager
+    expose_public: false
+  - name: byparr
+    role: challenge-solver
+    expose_public: false
+  - name: unpackerr
+    role: archive-extractor
+    expose_public: false
+  - name: pinchflat
+    role: youtube-podcast-archiver
+    expose_public: false
