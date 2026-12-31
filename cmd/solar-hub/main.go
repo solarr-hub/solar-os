@@ -474,15 +474,29 @@ func main() {
 			return
 		}
 		poolName := r.PathValue("name")
-		tid := taskLog.Start("truenas", "Initialize SolarOS datasets on "+poolName)
-		created, err := c.BootstrapSolarDatasets(r.Context(), poolName)
+		tid := taskLog.Start("truenas", "Initialize SolarOS datasets & Docker/Incus on "+poolName)
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		created, err := c.BootstrapSolarDatasets(ctx, poolName)
 		if err != nil {
 			taskLog.Finish(tid, tasks.StatusError, err.Error())
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
 		}
-		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("Created %d datasets", len(created)))
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "created": created})
+		dockerInit := "ok"
+		if err := c.EnsureDockerPool(ctx, poolName, func(j truenas.Job) {
+			taskLog.Update(tid, fmt.Sprintf("Docker init: %.0f%% %s", j.Progress.Percent, j.Progress.Description))
+		}); err != nil {
+			dockerInit = err.Error()
+		}
+		virtInit := "ok"
+		if err := c.EnsureVirtPool(ctx, poolName, func(j truenas.Job) {
+			taskLog.Update(tid, fmt.Sprintf("Incus init: %.0f%% %s", j.Progress.Percent, j.Progress.Description))
+		}); err != nil {
+			virtInit = err.Error()
+		}
+		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("Created %d datasets (docker=%s, virt=%s)", len(created), dockerInit, virtInit))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "created": created, "docker": dockerInit, "virt": virtInit})
 	})
 
 	// Shares: Create (w/ optional dataset) & Delete
@@ -622,6 +636,11 @@ func main() {
 		tid := taskLog.Start("truenas", "Deploy app "+appName)
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
+		if poolName := extractPoolNameFromMount(req.PoolMount); poolName != "" {
+			_ = c.EnsureDockerPool(ctx, poolName, func(j truenas.Job) {
+				taskLog.Update(tid, fmt.Sprintf("Init Docker pool: %.0f%% %s", j.Progress.Percent, j.Progress.Description))
+			})
+		}
 		if err := c.DeployComposeApp(ctx, appName, composeYAML, func(j truenas.Job) {
 			taskLog.Update(tid, fmt.Sprintf("%.0f%% %s", j.Progress.Percent, j.Progress.Description))
 		}); err != nil {
@@ -1150,6 +1169,18 @@ func loadBootstrapTrueNASConfig(path string) (truenas.Config, bool) {
 		return truenas.Config{}, false
 	}
 	return cfg, true
+}
+
+func extractPoolNameFromMount(mount string) string {
+	m := strings.TrimSpace(mount)
+	if !strings.HasPrefix(m, "/mnt/") {
+		return ""
+	}
+	rest := strings.TrimPrefix(m, "/mnt/")
+	if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+		return rest[:idx]
+	}
+	return rest
 }
 
 func dirExists(p string) bool {

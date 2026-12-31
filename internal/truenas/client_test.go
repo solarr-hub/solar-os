@@ -74,6 +74,14 @@ func TestTrueNASWebSocketFullLifecycleAndAsyncJobs(t *testing.T) {
 				result = 101
 			case "pool.scrub.scrub":
 				result = 102
+			case "docker.config":
+				result = DockerConfig{Pool: ""}
+			case "docker.update":
+				result = 106
+			case "virt.global.config":
+				result = VirtGlobalConfig{Pool: "", State: "NO_POOL"}
+			case "virt.global.update":
+				result = 107
 			case "app.create":
 				// Simulate failing job if app_name == "broken-app"
 				if len(req.Params) > 0 {
@@ -173,6 +181,12 @@ func TestTrueNASWebSocketFullLifecycleAndAsyncJobs(t *testing.T) {
 
 	if created, err := c.BootstrapSolarDatasets(ctx, "tank"); err != nil || len(created) != 7 {
 		t.Fatalf("BootstrapSolarDatasets failed: %v (%d)", err, len(created))
+	}
+	if err := c.EnsureDockerPool(ctx, "tank"); err != nil {
+		t.Fatalf("EnsureDockerPool failed: %v", err)
+	}
+	if err := c.EnsureVirtPool(ctx, "tank"); err != nil {
+		t.Fatalf("EnsureVirtPool failed: %v", err)
 	}
 	if err := c.DeployComposeApp(ctx, "immich", "services:\n  immich:\n    image: ghcr.io/immich-app/immich-server:release\n"); err != nil {
 		t.Fatalf("DeployComposeApp failed: %v", err)

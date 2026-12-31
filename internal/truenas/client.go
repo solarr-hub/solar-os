@@ -32,16 +32,30 @@ type SystemInfo struct {
 }
 
 type Disk struct {
-	Name        string `json:"name"`
-	Identifier  string `json:"identifier"`
-	Model       string `json:"model"`
-	Serial      string `json:"serial"`
-	Size        uint64 `json:"size"`
-	Type        string `json:"type"` // HDD | SSD
-	Pool        string `json:"pool"`
-	Subsystem   string `json:"subsystem"`
-	SectorSize  int    `json:"sectorsize"`
-	Temperature *int   `json:"temperature,omitempty"`
+	Name         string `json:"name"`
+	Identifier   string `json:"identifier"`
+	Model        string `json:"model"`
+	Serial       string `json:"serial"`
+	Size         uint64 `json:"size"`
+	Type         string `json:"type"` // HDD | SSD
+	Pool         string `json:"pool"`
+	Subsystem    string `json:"subsystem"`
+	Bus          string `json:"bus,omitempty"`
+	RotationRate *int   `json:"rotationrate,omitempty"`
+	SectorSize   int    `json:"sectorsize"`
+	Temperature  *int   `json:"temperature,omitempty"`
+}
+
+type DockerConfig struct {
+	Pool    string `json:"pool"`
+	Dataset string `json:"dataset"`
+	Nvidia  bool   `json:"nvidia"`
+}
+
+type VirtGlobalConfig struct {
+	Pool    string `json:"pool"`
+	Dataset string `json:"dataset"`
+	State   string `json:"state"` // INITIALIZED | NO_POOL | ...
 }
 
 type Pool struct {
@@ -543,6 +557,42 @@ func (c *Client) CreateSMBShare(ctx context.Context, name, path string, guestOK,
 
 func (c *Client) DeleteSMBShare(ctx context.Context, id int) error {
 	return c.Call(ctx, "sharing.smb.delete", []any{id}, nil)
+}
+
+// EnsureDockerPool checks docker.config and configures TrueNAS's Docker/Apps pool automatically if unset.
+func (c *Client) EnsureDockerPool(ctx context.Context, poolName string, onProgress ...ProgressFunc) error {
+	p := strings.TrimSpace(poolName)
+	if p == "" {
+		return errors.New("pool name is required for Docker initialization")
+	}
+	var cfg DockerConfig
+	if err := c.Call(ctx, "docker.config", nil, &cfg); err == nil && cfg.Pool != "" {
+		return nil
+	}
+	var cb ProgressFunc
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
+	_, err := c.CallJob(ctx, "docker.update", []any{map[string]any{"pool": p}}, cb)
+	return err
+}
+
+// EnsureVirtPool checks virt.global.config and initializes TrueNAS Incus virtualization storage on poolName if unset.
+func (c *Client) EnsureVirtPool(ctx context.Context, poolName string, onProgress ...ProgressFunc) error {
+	p := strings.TrimSpace(poolName)
+	if p == "" {
+		return errors.New("pool name is required for Incus initialization")
+	}
+	var cfg VirtGlobalConfig
+	if err := c.Call(ctx, "virt.global.config", nil, &cfg); err == nil && cfg.Pool != "" {
+		return nil
+	}
+	var cb ProgressFunc
+	if len(onProgress) > 0 {
+		cb = onProgress[0]
+	}
+	_, err := c.CallJob(ctx, "virt.global.update", []any{map[string]any{"pool": p}}, cb)
+	return err
 }
 
 // DeployComposeApp deploys any Docker Compose YAML onto TrueNAS SCALE 24.10+ / 25.04+ as a native Custom App and waits for the job.
