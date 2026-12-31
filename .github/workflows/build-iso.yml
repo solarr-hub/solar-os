@@ -62,6 +62,7 @@ jobs:
 
       - name: Publish rolling preview release (for direct Proxmox Download-from-URL!)
         if: github.ref == 'refs/heads/main'
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -76,8 +77,23 @@ jobs:
           git tag -f "${TAG}"
           git push -f origin "${TAG}"
           gh release create "${TAG}" \
-            dist/solaros-amd64.iso \
-            dist/solaros-amd64.iso.sha256 \
             --prerelease \
             --title "SolarOS Preview ISO (TrueNAS SCALE 25.04.2.6 Hybrid UEFI + BIOS)" \
             --notes "Bootable SolarOS ISO built on official TrueNAS SCALE 25.04.2.6 (Fangtooth). Installs TrueNAS SCALE cleanly and auto-bootstraps SolarOS Command Deck (:7070) + Local AI Indexer (:7075) + local TrueNAS API key on first boot via TrueNAS POSTINIT (/data/solaros/solaros-boot.sh). Paste the solaros-amd64.iso URL directly into Proxmox VE -> Storage -> ISO Images -> Download from URL."
+          RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" -q '.id')"
+          echo "Uploading solaros-amd64.iso (${ISO_BYTES} bytes) via HTTP/1.1 to release ${RELEASE_ID}..."
+          curl --http1.1 -fSL --retry 3 --retry-delay 5 \
+            -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Content-Type: application/octet-stream" \
+            -T "dist/solaros-amd64.iso" \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=solaros-amd64.iso" \
+            >/dev/null
+          curl --http1.1 -fSL --retry 3 --retry-delay 5 \
+            -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Content-Type: text/plain" \
+            -T "dist/solaros-amd64.iso.sha256" \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=solaros-amd64.iso.sha256" \
+            >/dev/null
+          echo "Published preview-latest release assets cleanly."
