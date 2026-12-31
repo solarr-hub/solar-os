@@ -71,9 +71,12 @@ bios_img = (m_b.group(1) if m_b else "boot/grub/i386-pc/eltorito.img").lstrip("/
 m_c = re.search(r"-c\s+'([^']+)'", report)
 boot_cat = (m_c.group(1) if m_c else "boot.catalog").lstrip("/")
 
-m_part = re.search(r"-append_partition\s+2\s+\S+\s+--interval:local_fs:(\d+)d-(\d+)d:", report)
+m_part = re.search(
+    r"(?:-efi-boot-part|-append_partition\s+2\s+\S+)\s+--interval:local_fs:(\d+)d-(\d+)d:",
+    report,
+)
 if not m_part:
-    raise RuntimeError(f"Could not find appended EFI partition 2 sector interval in xorriso report:\n{report}")
+    raise RuntimeError(f"Could not find EFI partition sector interval in xorriso report:\n{report}")
 
 start_sec = int(m_part.group(1))
 end_sec = int(m_part.group(2))
@@ -167,17 +170,18 @@ PYEOF
 done
 
 # 10. Repack clean hybrid BIOS + UEFI ISO via xorriso -as mkisofs (clean GPT + El Torito, no APM overlap!)
+# Point UEFI El Torito & GPT Partition 2 at TrueNAS's already-patched EFI System Partition image.
 echo "==> [SolarOS ISO] Building bootable hybrid BIOS+UEFI ISO via xorriso..."
 rm -f "${OUTPUT_ISO}" "${OUTPUT_ISO}.sha256"
 xorriso -as mkisofs \
   -r -J -joliet-long \
   -V "SOLAROS_AMD64" \
-  --grub2-mbr "${WORK_DIR}/grub2-mbr.img" \
+  --grub2-mbr --interval:local_fs:0s-15s:zero_mbrpt,zero_gpt,zero_apm:"${TRUENAS_ISO}" \
+  --protective-msdos-label \
+  -partition_cyl_align off \
   -partition_offset 16 \
-  --mbr-force-bootable \
   -append_partition 2 28732ac11ff8d211ba4b00a0c93ec93b "${WORK_DIR}/efi.img" \
   -appended_part_as_gpt \
-  -iso_mbr_part_type a2a0d0ebe5b9334487c068b6b72699c7 \
   -c "${BOOT_CAT}" \
   -b "${BIOS_IMG}" \
     -no-emul-boot -boot-load-size 4 -boot-info-table --grub2-boot-info \
