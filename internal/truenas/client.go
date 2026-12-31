@@ -55,6 +55,13 @@ type Pool struct {
 	Free    uint64 `json:"free"`
 }
 
+type Dataset struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Pool       string `json:"pool"`
+	Mountpoint string `json:"mountpoint"`
+}
+
 type SMBShare struct {
 	ID          int    `json:"id"`
 	Name        string `json:"name"`
@@ -88,6 +95,11 @@ type Alert struct {
 	Dismissed bool   `json:"dismissed"`
 }
 
+type UpdateInfo struct {
+	Status  string `json:"status"` // AVAILABLE | UNAVAILABLE
+	Version string `json:"version,omitempty"`
+}
+
 // Snapshot aggregates live state fetched directly from a connected TrueNAS SCALE instance.
 type Snapshot struct {
 	Connected   bool           `json:"connected"`
@@ -95,7 +107,9 @@ type Snapshot struct {
 	Error       string         `json:"error,omitempty"`
 	System      *SystemInfo    `json:"system,omitempty"`
 	Disks       []Disk         `json:"disks"`
+	UnusedDisks []Disk         `json:"unused_disks"`
 	Pools       []Pool         `json:"pools"`
+	Datasets    []Dataset      `json:"datasets"`
 	Shares      []SMBShare     `json:"shares"`
 	Apps        []App          `json:"apps"`
 	Instances   []VirtInstance `json:"instances"`
@@ -105,15 +119,19 @@ type Snapshot struct {
 
 // Client speaks TrueNAS SCALE's official JSON-RPC 2.0 WebSocket protocol (/api/current).
 type Client struct {
-	cfg     Config
-	mu      sync.Mutex
-	conn    *websocket.Conn
-	reqID   atomic.Uint64
-	authed  bool
+	cfg    Config
+	mu     sync.Mutex
+	conn   *websocket.Conn
+	reqID  atomic.Uint64
+	authed bool
 }
 
 func NewClient(cfg Config) *Client {
 	return &Client{cfg: cfg}
+}
+
+func (c *Client) Config() Config {
+	return c.cfg
 }
 
 // WebSocketURL converts a user-entered host ("192.168.1.50", "https://nas.local") into the TrueNAS /api/current WS URL.
@@ -143,13 +161,22 @@ func WebSocketURL(host string) (string, error) {
 func (c *Client) Connect(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.connectLocked(ctx)
+}
 
+func (c *Client) connectLocked(ctx context.Context) error {
 	wsURL, err := WebSocketURL(c.cfg.Host)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(c.cfg.APIKey) == "" {
 		return errors.New("TrueNAS API key is required")
+	}
+
+	if c.conn != nil {
+		_ = c.conn.Close(websocket.StatusNormalClosure, "reconnecting")
+		c.conn = nil
+		c.authed = false
 	}
 
 	dialOpts := &websocket.DialOptions{
@@ -193,14 +220,23 @@ func (c *Client) Close() error {
 	return err
 }
 
-// Call executes any TrueNAS SCALE JSON-RPC 2.0 method and decodes the result into out.
+// Call executes any TrueNAS SCALE JSON-RPC 2.0 method with automatic single reconnect on broken socket.
 func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conn == nil || !c.authed {
-		return errors.New("TrueNAS client not connected")
+		if err := c.connectLocked(ctx); err != nil {
+			return err
+		}
 	}
-	return c.callLocked(ctx, method, params, out)
+	err := c.callLocked(ctx, method, params, out)
+	if err != nil && !strings.Contains(err.Error(), "TrueNAS RPC") {
+		// Retry once on transient WebSocket drop
+		if recErr := c.connectLocked(ctx); recErr == nil {
+			return c.callLocked(ctx, method, params, out)
+		}
+	}
+	return err
 }
 
 func (c *Client) callLocked(ctx context.Context, method string, params any, out any) error {
@@ -238,7 +274,6 @@ func (c *Client) callLocked(ctx context.Context, method string, params any, out 
 			continue
 		}
 		if env.ID != id {
-			// Skip asynchronous subscription notifications
 			continue
 		}
 		if env.Error != nil {
@@ -251,13 +286,15 @@ func (c *Client) callLocked(ctx context.Context, method string, params any, out 
 	}
 }
 
-// FetchSnapshot queries live system info, disks, ZFS pools, SMB shares, Docker apps, Incus VMs, and alerts.
+// FetchSnapshot queries live system info, disks, unused disks, pools, datasets, shares, apps, VMs, and alerts.
 func (c *Client) FetchSnapshot(ctx context.Context) Snapshot {
 	snap := Snapshot{
 		Connected:   true,
 		Host:        c.cfg.Host,
 		Disks:       []Disk{},
+		UnusedDisks: []Disk{},
 		Pools:       []Pool{},
+		Datasets:    []Dataset{},
 		Shares:      []SMBShare{},
 		Apps:        []App{},
 		Instances:   []VirtInstance{},
@@ -268,15 +305,85 @@ func (c *Client) FetchSnapshot(ctx context.Context) Snapshot {
 	var sys SystemInfo
 	if err := c.Call(ctx, "system.info", nil, &sys); err == nil {
 		snap.System = &sys
+	} else {
+		snap.Connected = false
+		snap.Error = err.Error()
+		return snap
 	}
 	_ = c.Call(ctx, "disk.query", nil, &snap.Disks)
+	_ = c.Call(ctx, "disk.get_unused", nil, &snap.UnusedDisks)
 	_ = c.Call(ctx, "pool.query", nil, &snap.Pools)
+	_ = c.Call(ctx, "pool.dataset.query", nil, &snap.Datasets)
 	_ = c.Call(ctx, "sharing.smb.query", nil, &snap.Shares)
 	_ = c.Call(ctx, "app.query", nil, &snap.Apps)
 	_ = c.Call(ctx, "virt.instance.query", nil, &snap.Instances)
 	_ = c.Call(ctx, "alert.list", nil, &snap.Alerts)
 
 	return snap
+}
+
+// CreatePool creates a real OpenZFS pool on TrueNAS SCALE (topology: STRIPE | MIRROR | RAIDZ1 | RAIDZ2).
+func (c *Client) CreatePool(ctx context.Context, name, topology string, diskNames []string) error {
+	if strings.TrimSpace(name) == "" || len(diskNames) == 0 {
+		return errors.New("pool name and at least one disk are required")
+	}
+	topo := strings.ToUpper(strings.TrimSpace(topology))
+	switch topo {
+	case "STRIPE", "MIRROR", "RAIDZ1", "RAIDZ2":
+	default:
+		return fmt.Errorf("unsupported ZFS topology: %s", topology)
+	}
+	payload := map[string]any{
+		"name": name,
+		"topology": map[string]any{
+			"data": []map[string]any{
+				{"type": topo, "disks": diskNames},
+			},
+		},
+	}
+	return c.Call(ctx, "pool.create", []any{payload}, nil)
+}
+
+func (c *Client) ScrubPool(ctx context.Context, poolID int) error {
+	return c.Call(ctx, "pool.scrub", []any{poolID, "START"}, nil)
+}
+
+// CreateDataset creates a real ZFS dataset (e.g. "tank/solar/data") with LZ4 compression.
+func (c *Client) CreateDataset(ctx context.Context, fullName string) error {
+	return c.Call(ctx, "pool.dataset.create", []any{map[string]any{
+		"name":        fullName,
+		"type":        "FILESYSTEM",
+		"compression": "LZ4",
+		"atime":       "OFF",
+	}}, nil)
+}
+
+// BootstrapSolarDatasets initializes the clean unified SolarOS ZFS dataset hierarchy on a TrueNAS pool.
+func (c *Client) BootstrapSolarDatasets(ctx context.Context, poolName string) ([]string, error) {
+	p := strings.TrimSpace(poolName)
+	if p == "" {
+		return nil, errors.New("pool name is required")
+	}
+	paths := []string{
+		p + "/solar",
+		p + "/solar/data",
+		p + "/solar/photos",
+		p + "/solar/documents",
+		p + "/solar/appdata",
+		p + "/solar/gameservers",
+		p + "/solar/backups",
+	}
+	var created []string
+	for _, ds := range paths {
+		if err := c.CreateDataset(ctx, ds); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "already exists") {
+				continue
+			}
+			return created, fmt.Errorf("create dataset %s: %w", ds, err)
+		}
+		created = append(created, ds)
+	}
+	return created, nil
 }
 
 func (c *Client) CreateSMBShare(ctx context.Context, name, path string, guestOK, timeMachine bool) error {
@@ -289,6 +396,23 @@ func (c *Client) CreateSMBShare(ctx context.Context, name, path string, guestOK,
 	}}, nil)
 }
 
+func (c *Client) DeleteSMBShare(ctx context.Context, id int) error {
+	return c.Call(ctx, "sharing.smb.delete", []any{id}, nil)
+}
+
+// DeployComposeApp deploys any Docker Compose YAML onto TrueNAS SCALE 24.10+ / 25.04+ as a native Custom App.
+func (c *Client) DeployComposeApp(ctx context.Context, appName, composeYAML string) error {
+	name := strings.ToLower(strings.TrimSpace(appName))
+	if name == "" || strings.TrimSpace(composeYAML) == "" {
+		return errors.New("app name and compose YAML are required")
+	}
+	return c.Call(ctx, "app.create", []any{map[string]any{
+		"app_name":                     name,
+		"custom_app":                   true,
+		"custom_compose_config_string": composeYAML,
+	}}, nil)
+}
+
 func (c *Client) AppAction(ctx context.Context, appName, action string) error {
 	switch action {
 	case "start":
@@ -297,9 +421,30 @@ func (c *Client) AppAction(ctx context.Context, appName, action string) error {
 		return c.Call(ctx, "app.stop", []any{appName}, nil)
 	case "upgrade":
 		return c.Call(ctx, "app.upgrade", []any{appName}, nil)
+	case "delete":
+		return c.Call(ctx, "app.delete", []any{appName}, nil)
 	default:
 		return fmt.Errorf("unsupported app action: %s", action)
 	}
+}
+
+// CreateInstance deploys a real Incus VM or system container on TrueNAS SCALE 25.04+.
+func (c *Client) CreateInstance(ctx context.Context, name, instanceType, image string, cpus int, memoryBytes uint64) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("instance name is required")
+	}
+	itype := strings.ToUpper(strings.TrimSpace(instanceType))
+	if itype == "" {
+		itype = "VM"
+	}
+	return c.Call(ctx, "virt.instance.create", []any{map[string]any{
+		"name":      name,
+		"type":      itype,
+		"image":     image,
+		"cpu":       fmt.Sprintf("%d", cpus),
+		"memory":    memoryBytes,
+		"autostart": false,
+	}}, nil)
 }
 
 func (c *Client) InstanceAction(ctx context.Context, instanceID, action string) error {
@@ -308,7 +453,21 @@ func (c *Client) InstanceAction(ctx context.Context, instanceID, action string) 
 		return c.Call(ctx, "virt.instance.start", []any{instanceID}, nil)
 	case "stop":
 		return c.Call(ctx, "virt.instance.stop", []any{instanceID}, nil)
+	case "restart":
+		return c.Call(ctx, "virt.instance.restart", []any{instanceID}, nil)
+	case "delete":
+		return c.Call(ctx, "virt.instance.delete", []any{instanceID}, nil)
 	default:
 		return fmt.Errorf("unsupported VM/container action: %s", action)
 	}
+}
+
+func (c *Client) DismissAlert(ctx context.Context, uuid string) error {
+	return c.Call(ctx, "alert.dismiss", []any{uuid}, nil)
+}
+
+func (c *Client) CheckUpdates(ctx context.Context) (UpdateInfo, error) {
+	var out UpdateInfo
+	err := c.Call(ctx, "update.check_available", nil, &out)
+	return out, err
 }

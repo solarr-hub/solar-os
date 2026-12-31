@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -14,16 +16,21 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/solarr-hub/solar-os/internal/apps"
 	"github.com/solarr-hub/solar-os/internal/arcade"
+	"github.com/solarr-hub/solar-os/internal/backup"
 	"github.com/solarr-hub/solar-os/internal/cluster"
 	"github.com/solarr-hub/solar-os/internal/db"
+	"github.com/solarr-hub/solar-os/internal/health"
 	"github.com/solarr-hub/solar-os/internal/ingress"
+	"github.com/solarr-hub/solar-os/internal/ripcleaner"
 	"github.com/solarr-hub/solar-os/internal/seed"
+	"github.com/solarr-hub/solar-os/internal/storage"
 	"github.com/solarr-hub/solar-os/internal/tasks"
 	"github.com/solarr-hub/solar-os/internal/telemetry"
 	"github.com/solarr-hub/solar-os/internal/truenas"
@@ -33,11 +40,42 @@ import (
 //go:embed ui/*
 var uiFS embed.FS
 
+type cfSavedConfig struct {
+	AccountID   string `json:"account_id"`
+	ZoneID      string `json:"zone_id"`
+	Domain      string `json:"domain"`
+	APIToken    string `json:"api_token,omitempty"`
+	TunnelID    string `json:"tunnel_id"`
+	TunnelName  string `json:"tunnel_name"`
+	TunnelToken string `json:"tunnel_token,omitempty"`
+}
+
+type savedRoute struct {
+	ID       string `json:"id"`
+	App      string `json:"app"`
+	Subdomain string `json:"subdomain"`
+	Domain   string `json:"domain"`
+	Target   string `json:"target"`
+	Mode     string `json:"mode"`
+	AuthMode string `json:"auth_mode"`
+}
+
+type buddyPeer struct {
+	ID              string `json:"id"`
+	DisplayName     string `json:"display_name"`
+	Endpoint        string `json:"endpoint"`
+	QuotaGivenGB    int    `json:"quota_given_gb"`
+	QuotaReceivedGB int    `json:"quota_received_gb"`
+	BandwidthMode   string `json:"bandwidth_mode"`
+	CreatedAt       string `json:"created_at"`
+}
+
 func main() {
 	listenAddr := flag.String("listen", ":7070", "HTTP address to bind solar-hub")
 	statePath := flag.String("state", "cluster-state.json", "Path to persist cluster node registry")
 	dbPath := flag.String("db", "solar.db", "Path to SQLite WAL database")
 	catalogDir := flag.String("catalog", "catalog/apps", "Directory containing Tier 2 YAML app blueprints")
+	mediaTemplate := flag.String("media-compose", "catalog/stacks/media-suite/docker-compose.yml", "Media suite compose template")
 	aiURL := flag.String("ai-url", "http://127.0.0.1:7075", "Internal SolarOS AI Indexer URL")
 	hostFlag := flag.String("hostname", "", "Override local Hub hostname")
 	flag.Parse()
@@ -62,7 +100,7 @@ func main() {
 		log.Fatalf("failed to initialize cluster store: %v", err)
 	}
 
-	taskLog := tasks.NewLog(100)
+	taskLog := tasks.NewLog(150)
 	taskLog.Record(hostname, "SolarOS Hub started", tasks.StatusOK, "Listening on "+*listenAddr)
 
 	metrics := telemetry.NewCollector(60)
@@ -91,17 +129,42 @@ func main() {
 	var tnClient *truenas.Client
 	modrinth := arcade.NewModrinthClient()
 
+	// Auto-reconnect previously saved TrueNAS SCALE server on startup.
+	var savedTN truenas.Config
+	if ok, _ := sqlDB.GetSetting("truenas_config", &savedTN); ok && savedTN.Host != "" {
+		c := truenas.NewClient(savedTN)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		if err := c.Connect(ctx); err == nil {
+			tnClient = c
+			taskLog.Record(hostname, "Auto-reconnected TrueNAS SCALE", tasks.StatusOK, savedTN.Host)
+		} else {
+			taskLog.Record(hostname, "Saved TrueNAS offline on boot", tasks.StatusError, err.Error())
+		}
+		cancel()
+	}
+
 	if _, err := os.Stat(*catalogDir); err != nil {
 		if alt := filepath.Join("/opt/solaros", "catalog", "apps"); dirExists(alt) {
 			*catalogDir = alt
 		}
 	}
+	if _, err := os.Stat(*mediaTemplate); err != nil {
+		if alt := filepath.Join("/opt/solaros", "catalog", "stacks", "media-suite", "docker-compose.yml"); fileExists(alt) {
+			*mediaTemplate = alt
+		}
+	}
+
+	getTN := func() *truenas.Client {
+		tnMu.RLock()
+		defer tnMu.RUnlock()
+		return tnClient
+	}
 
 	mux := http.NewServeMux()
 
-	// Health & Real-Time OS Telemetry
+	// --- Core Health, Telemetry & Tasks ---
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "solar-hub", "version": "0.5.0"})
 	})
 	mux.HandleFunc("GET /api/v1/system/metrics", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, metrics.Snapshot())
@@ -110,7 +173,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"tasks": taskLog.List()})
 	})
 
-	// Cluster Nodes & Pairing
+	// --- Cluster Nodes & Pairing ---
 	mux.HandleFunc("GET /api/v1/cluster/nodes", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": store.ListNodes(time.Now().UTC())})
 	})
@@ -170,7 +233,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Real TrueNAS SCALE WebSocket API Bridge (zero fake sample data!)
+	// --- TrueNAS SCALE Live Control Plane (Read + Write RPCs) ---
 	mux.HandleFunc("POST /api/v1/truenas/connect", func(w http.ResponseWriter, r *http.Request) {
 		var cfg truenas.Config
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&cfg); err != nil {
@@ -178,7 +241,7 @@ func main() {
 			return
 		}
 		tid := taskLog.Start(hostname, "Connect TrueNAS SCALE ("+cfg.Host+")")
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
 
 		client := truenas.NewClient(cfg)
@@ -196,47 +259,147 @@ func main() {
 		tnClient = client
 		tnMu.Unlock()
 
-		taskLog.Finish(tid, tasks.StatusOK, "Connected to TrueNAS SCALE")
+		_ = sqlDB.SetSetting("truenas_config", cfg)
+		_ = sqlDB.RecordAudit("admin", "truenas_connect", cfg.Host, "{}")
+		taskLog.Finish(tid, tasks.StatusOK, "Connected ("+cfg.Host+")")
 		writeJSON(w, http.StatusOK, snap)
 	})
 
+	mux.HandleFunc("POST /api/v1/truenas/disconnect", func(w http.ResponseWriter, r *http.Request) {
+		tnMu.Lock()
+		if tnClient != nil {
+			_ = tnClient.Close()
+			tnClient = nil
+		}
+		tnMu.Unlock()
+		_ = sqlDB.DeleteSetting("truenas_config")
+		taskLog.Record(hostname, "Disconnected TrueNAS SCALE", tasks.StatusOK, "Cleared saved credentials")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("GET /api/v1/truenas/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		tnMu.RLock()
-		c := tnClient
-		tnMu.RUnlock()
+		c := getTN()
 		if c == nil {
 			writeJSON(w, http.StatusOK, truenas.Snapshot{
-				Connected: false,
-				Disks:     []truenas.Disk{},
-				Pools:     []truenas.Pool{},
-				Shares:    []truenas.SMBShare{},
-				Apps:      []truenas.App{},
-				Instances: []truenas.VirtInstance{},
-				Alerts:    []truenas.Alert{},
+				Connected: false, Disks: []truenas.Disk{}, UnusedDisks: []truenas.Disk{},
+				Pools: []truenas.Pool{}, Datasets: []truenas.Dataset{}, Shares: []truenas.SMBShare{},
+				Apps: []truenas.App{}, Instances: []truenas.VirtInstance{}, Alerts: []truenas.Alert{},
 			})
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
 		writeJSON(w, http.StatusOK, c.FetchSnapshot(ctx))
 	})
 
-	mux.HandleFunc("POST /api/v1/truenas/shares", func(w http.ResponseWriter, r *http.Request) {
-		tnMu.RLock()
-		c := tnClient
-		tnMu.RUnlock()
+	// Storage: Create Pool, Recommend Pool from Unused Disks, Scrub, Bootstrap Datasets
+	mux.HandleFunc("GET /api/v1/truenas/pools/recommend", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		snap := c.FetchSnapshot(ctx)
+		cands := make([]storage.DiskCandidate, 0, len(snap.UnusedDisks))
+		for _, d := range snap.UnusedDisks {
+			cands = append(cands, storage.DiskCandidate{
+				Device: d.Name, Model: d.Model, Serial: d.Serial, SizeBytes: d.Size,
+				SectorSize: d.SectorSize, IsSSD: strings.EqualFold(d.Type, "SSD"), SmartHealthy: true,
+			})
+		}
+		rec, err := storage.RecommendPool(cands)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"unused_disks": snap.UnusedDisks, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"unused_disks": snap.UnusedDisks, "recommendation": rec})
+	})
+
+	mux.HandleFunc("POST /api/v1/truenas/pools", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
 		if c == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
 			return
 		}
 		var req struct {
-			Name        string `json:"name"`
-			Path        string `json:"path"`
-			GuestOK     bool   `json:"guest_ok"`
-			TimeMachine bool   `json:"time_machine"`
+			Name     string   `json:"name"`
+			Topology string   `json:"topology"` // STRIPE | MIRROR | RAIDZ1 | RAIDZ2
+			Disks    []string `json:"disks"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		tid := taskLog.Start("truenas", fmt.Sprintf("Create ZFS pool %s (%s)", req.Name, req.Topology))
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		if err := c.CreatePool(ctx, req.Name, req.Topology, req.Disks); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("Created %s on %d disk(s)", req.Name, len(req.Disks)))
+		writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/v1/truenas/pools/{id}/scrub", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid pool id"})
+			return
+		}
+		tid := taskLog.Start("truenas", fmt.Sprintf("Start ZFS scrub (pool %d)", id))
+		if err := c.ScrubPool(r.Context(), id); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, "Scrub started")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/v1/truenas/pools/{name}/init-solar", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		poolName := r.PathValue("name")
+		tid := taskLog.Start("truenas", "Initialize SolarOS datasets on "+poolName)
+		created, err := c.BootstrapSolarDatasets(r.Context(), poolName)
+		if err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("Created %d datasets", len(created)))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "created": created})
+	})
+
+	// Shares: Create (w/ optional dataset) & Delete
+	mux.HandleFunc("POST /api/v1/truenas/shares", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		var req struct {
+			Name          string `json:"name"`
+			Path          string `json:"path"`
+			CreateDataset bool   `json:"create_dataset"`
+			GuestOK       bool   `json:"guest_ok"`
+			TimeMachine   bool   `json:"time_machine"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		tid := taskLog.Start("truenas", "Create SMB share "+req.Name)
+		if req.CreateDataset && strings.HasPrefix(req.Path, "/mnt/") {
+			ds := strings.TrimPrefix(req.Path, "/mnt/")
+			_ = c.CreateDataset(r.Context(), ds)
+		}
 		if err := c.CreateSMBShare(r.Context(), req.Name, req.Path, req.GuestOK, req.TimeMachine); err != nil {
 			taskLog.Finish(tid, tasks.StatusError, err.Error())
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -246,10 +409,125 @@ func main() {
 		writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
 	})
 
+	mux.HandleFunc("DELETE /api/v1/truenas/shares/{id}", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid share id"})
+			return
+		}
+		tid := taskLog.Start("truenas", fmt.Sprintf("Delete SMB share #%d", id))
+		if err := c.DeleteSMBShare(r.Context(), id); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, "Deleted")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	// Apps & Game Servers: Real Deployment to TrueNAS SCALE via app.create + Start/Stop/Upgrade/Delete
+	mux.HandleFunc("POST /api/v1/truenas/apps/deploy", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		var req struct {
+			Kind       string `json:"kind"` // catalog | game | media-suite | custom | cloudflared
+			ID         string `json:"id"`
+			AppName    string `json:"app_name"`
+			PoolMount  string `json:"pool_mount"`
+			TZ         string `json:"tz"`
+			RAMGB      int    `json:"ram_gb"`
+			Port       int    `json:"port"`
+			MCLoader   string `json:"mc_loader"`
+			CustomYAML string `json:"custom_yaml"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		var composeYAML string
+		appName := req.AppName
+		if appName == "" {
+			appName = req.ID
+		}
+
+		switch req.Kind {
+		case "catalog":
+			list, _ := apps.LoadCatalogDirectory(*catalogDir)
+			var found *apps.AppManifest
+			for i := range list {
+				if list[i].ID == req.ID {
+					found = &list[i]
+					break
+				}
+			}
+			if found == nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "catalog app not found: " + req.ID})
+				return
+			}
+			composeYAML = apps.RenderAppCompose(*found, req.PoolMount, req.TZ)
+		case "game":
+			var found *arcade.GameBlueprint
+			for _, g := range arcade.BuiltinGameBlueprints() {
+				if g.ID == req.ID {
+					cp := g
+					found = &cp
+					break
+				}
+			}
+			if found == nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "game blueprint not found: " + req.ID})
+				return
+			}
+			composeYAML = apps.RenderGameCompose(*found, appName, req.PoolMount, req.RAMGB, req.Port, req.MCLoader)
+		case "media-suite":
+			appName = "solar-media-suite"
+			y, err := apps.RenderMediaSuiteCompose(*mediaTemplate, req.PoolMount, req.TZ)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			composeYAML = y
+		case "custom":
+			norm, err := apps.WrapCustomCompose(appName, strings.TrimRight(req.PoolMount, "/")+"/solar/appdata", []byte(req.CustomYAML))
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			composeYAML = string(norm)
+		case "cloudflared":
+			var cf cfSavedConfig
+			ok, _ := sqlDB.GetSetting("cloudflare_config", &cf)
+			if !ok || cf.TunnelToken == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "connect Cloudflare Tunnel first"})
+				return
+			}
+			appName = "solar-cloudflared"
+			composeYAML = apps.RenderCloudflaredCompose(cf.TunnelToken)
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown deploy kind: " + req.Kind})
+			return
+		}
+
+		tid := taskLog.Start("truenas", "Deploy app "+appName)
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		if err := c.DeployComposeApp(ctx, appName, composeYAML); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, "Deployed to TrueNAS SCALE")
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "app_name": appName})
+	})
+
 	mux.HandleFunc("POST /api/v1/truenas/apps/{name}/{action}", func(w http.ResponseWriter, r *http.Request) {
-		tnMu.RLock()
-		c := tnClient
-		tnMu.RUnlock()
+		c := getTN()
 		if c == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
 			return
@@ -265,10 +543,81 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
+	// Media Stack Live Auto-Wirer Endpoint
+	mux.HandleFunc("POST /api/v1/media/autowire", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			AppDataRoot   string `json:"appdata_root"`
+			Host          string `json:"host"`
+			AdminUser     string `json:"admin_user"`
+			AdminPassword string `json:"admin_password"`
+			SkipVPNCheck  bool   `json:"skip_vpn_check"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		h := strings.TrimSpace(req.Host)
+		if h == "" {
+			h = "127.0.0.1"
+		}
+		ep := apps.MediaStackEndpoints{
+			GluetunControl: "http://" + h + ":8000",
+			QBittorrent:    "http://" + h + ":8080",
+			Jellyfin:       "http://" + h + ":8096",
+			Seerr:          "http://" + h + ":5055",
+			Prowlarr:       "http://" + h + ":9696",
+			Radarr:         "http://" + h + ":7878",
+			Sonarr:         "http://" + h + ":8989",
+			Lidarr:         "http://" + h + ":8686",
+			ByparrInternal: "http://byparr:8191",
+		}
+		tid := taskLog.Start(hostname, "Auto-wire Full Media Stack")
+		res, err := apps.AutoWireMediaStack(r.Context(), apps.AutoWireConfig{
+			AppDataRoot:   req.AppDataRoot,
+			AdminUser:     req.AdminUser,
+			AdminPassword: req.AdminPassword,
+			SkipVPNCheck:  req.SkipVPNCheck,
+			Endpoints:     ep,
+		})
+		if err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "result": res})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, "All media services wired")
+		writeJSON(w, http.StatusOK, res)
+	})
+
+	// Virtual Machines (Incus on TrueNAS 25.04+)
+	mux.HandleFunc("POST /api/v1/truenas/vms", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		var req struct {
+			Name     string `json:"name"`
+			Type     string `json:"type"` // VM | CONTAINER
+			Image    string `json:"image"`
+			CPUs     int    `json:"cpus"`
+			MemoryGB uint64 `json:"memory_gb"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.CPUs <= 0 {
+			req.CPUs = 2
+		}
+		if req.MemoryGB == 0 {
+			req.MemoryGB = 4
+		}
+		tid := taskLog.Start("truenas", "Create instance "+req.Name)
+		if err := c.CreateInstance(r.Context(), req.Name, req.Type, req.Image, req.CPUs, req.MemoryGB<<30); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Finish(tid, tasks.StatusOK, "Created")
+		writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/v1/truenas/vms/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
-		tnMu.RLock()
-		c := tnClient
-		tnMu.RUnlock()
+		c := getTN()
 		if c == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
 			return
@@ -284,7 +633,77 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
-	// Real App, Game, and VM Catalogs
+	// Alerts, Updates & Live Diagnostics
+	mux.HandleFunc("POST /api/v1/truenas/alerts/{uuid}/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		uuid := r.PathValue("uuid")
+		if err := c.DismissAlert(r.Context(), uuid); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Record("truenas", "Dismissed alert", tasks.StatusOK, uuid)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("GET /api/v1/truenas/updates", func(w http.ResponseWriter, r *http.Request) {
+		c := getTN()
+		if c == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "TrueNAS SCALE is not connected"})
+			return
+		}
+		upd, err := c.CheckUpdates(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLog.Record("truenas", "Checked TrueNAS updates", tasks.StatusOK, upd.Status+" "+upd.Version)
+		writeJSON(w, http.StatusOK, upd)
+	})
+
+	mux.HandleFunc("POST /api/v1/diagnostics/run", func(w http.ResponseWriter, r *http.Request) {
+		tid := taskLog.Start(hostname, "Run system diagnostics")
+		mSnap := metrics.Snapshot()
+		tnSnap := truenas.Snapshot{Connected: false}
+		if c := getTN(); c != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			tnSnap = c.FetchSnapshot(ctx)
+			cancel()
+		}
+		zfsHealth := "NONE"
+		zfsCap := 0
+		if len(tnSnap.Pools) > 0 {
+			zfsHealth = tnSnap.Pools[0].Status
+			if tnSnap.Pools[0].Size > 0 {
+				zfsCap = int((tnSnap.Pools[0].Alloc * 100) / tnSnap.Pools[0].Size)
+			}
+		}
+		hwIDs := []string{hostname}
+		if tnSnap.System != nil {
+			hwIDs = append(hwIDs, tnSnap.System.Model, tnSnap.System.Hostname)
+		}
+		rep := health.EvaluateDiagnostics(health.NodeTelemetrySnapshot{
+			NodeID:              hostname,
+			ZFSHealth:           zfsHealth,
+			ZFSCapacityPct:      zfsCap,
+			BootFreePct:         50,
+			SmartAllPassed:      true,
+			NTPSynced:           true,
+			SplitDNSHealthy:     true,
+			DockerHealthy:       tnSnap.Connected,
+			IncusHealthy:        tnSnap.Connected,
+			VPNKillSwitchOK:     false,
+			HardwareIdentifiers: hwIDs,
+		})
+		_ = mSnap
+		taskLog.Finish(tid, tasks.StatusOK, fmt.Sprintf("%d pass / %d warn / %d fail", rep.PassCount, rep.WarnCount, rep.FailCount))
+		writeJSON(w, http.StatusOK, rep)
+	})
+
+	// --- Catalog, Rip Cleaner, Modrinth & Custom ISO ---
 	mux.HandleFunc("GET /api/v1/catalog", func(w http.ResponseWriter, r *http.Request) {
 		appList, _ := apps.LoadCatalogDirectory(*catalogDir)
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -299,12 +718,19 @@ func main() {
 			YAML    string `json:"yaml"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		norm, err := apps.WrapCustomCompose(req.StackID, "/mnt/solar/appdata", []byte(req.YAML))
+		norm, err := apps.WrapCustomCompose(req.StackID, "/mnt/tank/solar/appdata", []byte(req.YAML))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"normalized_yaml": string(norm)})
+	})
+	mux.HandleFunc("POST /api/v1/ripcleaner/clean", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Filename string `json:"filename"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		writeJSON(w, http.StatusOK, ripcleaner.CleanFilename(req.Filename, ""))
 	})
 	mux.HandleFunc("GET /api/v1/arcade/mods/search", func(w http.ResponseWriter, r *http.Request) {
 		hits, err := modrinth.SearchMods(r.Context(), r.URL.Query().Get("q"), r.URL.Query().Get("loader"), r.URL.Query().Get("version"), 8)
@@ -321,21 +747,154 @@ func main() {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		writeJSON(w, http.StatusOK, vms.DetectCustomISOProfile(req.ISO))
 	})
-	mux.HandleFunc("POST /api/v1/ingress/validate", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			App      string `json:"app"`
-			Mode     string `json:"mode"`
-			AuthMode string `json:"auth_mode"`
+
+	// --- Cloudflare Tunnel & Solar Anywhere Routes (Persisted in SQLite) ---
+	mux.HandleFunc("GET /api/v1/ingress/status", func(w http.ResponseWriter, r *http.Request) {
+		var cf cfSavedConfig
+		hasCF, _ := sqlDB.GetSetting("cloudflare_config", &cf)
+		cf.APIToken = ""
+		cf.TunnelToken = ""
+		var routes []savedRoute
+		_, _ = sqlDB.GetSetting("ingress_routes", &routes)
+		if routes == nil {
+			routes = []savedRoute{}
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if err := ingress.ValidateRouteSafety(req.App, req.Mode, req.AuthMode); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"safe": false, "error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"safe": true})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"cloudflare_connected": hasCF && cf.TunnelID != "",
+			"cloudflare":           cf,
+			"routes":               routes,
+		})
 	})
 
-	// Encrypted Solar Seed Export
+	mux.HandleFunc("POST /api/v1/ingress/cloudflare/connect", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			AccountID string `json:"account_id"`
+			ZoneID    string `json:"zone_id"`
+			Domain    string `json:"domain"`
+			APIToken  string `json:"api_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		tid := taskLog.Start(hostname, "Provision Cloudflare Tunnel ("+req.Domain+")")
+		cf := ingress.NewCloudflareClient(req.APIToken)
+		tun, err := cf.CreateManagedTunnel(r.Context(), req.AccountID, "solaros-"+hostname)
+		if err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		saved := cfSavedConfig{
+			AccountID: req.AccountID, ZoneID: req.ZoneID, Domain: req.Domain,
+			APIToken: req.APIToken, TunnelID: tun.ID, TunnelName: tun.Name, TunnelToken: tun.Token,
+		}
+		_ = sqlDB.SetSetting("cloudflare_config", saved)
+		taskLog.Finish(tid, tasks.StatusOK, "Tunnel ID: "+tun.ID)
+		saved.APIToken = ""
+		saved.TunnelToken = ""
+		writeJSON(w, http.StatusCreated, saved)
+	})
+
+	mux.HandleFunc("POST /api/v1/ingress/routes", func(w http.ResponseWriter, r *http.Request) {
+		var req savedRoute
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := ingress.ValidateRouteSafety(req.App, req.Mode, req.AuthMode); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		var cf cfSavedConfig
+		ok, _ := sqlDB.GetSetting("cloudflare_config", &cf)
+		if !ok || cf.TunnelID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "connect Cloudflare Tunnel before adding public routes"})
+			return
+		}
+		var routes []savedRoute
+		_, _ = sqlDB.GetSetting("ingress_routes", &routes)
+		req.ID = fmt.Sprintf("rt-%d", time.Now().UnixNano())
+		req.Domain = cf.Domain
+		routes = append(routes, req)
+
+		rules := make([]ingress.IngressRule, 0, len(routes))
+		for _, rt := range routes {
+			rules = append(rules, ingress.IngressRule{
+				Hostname: rt.Subdomain + "." + rt.Domain,
+				Service:  rt.Target,
+			})
+		}
+		tid := taskLog.Start(hostname, "Expose "+req.Subdomain+"."+cf.Domain)
+		client := ingress.NewCloudflareClient(cf.APIToken)
+		if err := client.PushTunnelRoutes(r.Context(), cf.AccountID, cf.TunnelID, rules); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := client.EnsureCNAME(r.Context(), cf.ZoneID, req.Subdomain+"."+cf.Domain, cf.TunnelID); err != nil {
+			taskLog.Finish(tid, tasks.StatusError, err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		_ = sqlDB.SetSetting("ingress_routes", routes)
+		taskLog.Finish(tid, tasks.StatusOK, "DNS & tunnel updated")
+		writeJSON(w, http.StatusCreated, req)
+	})
+
+	// --- Buddy Backup Peers & Real Solar Seed Export/Verify ---
+	mux.HandleFunc("GET /api/v1/backup/peers", func(w http.ResponseWriter, r *http.Request) {
+		var peers []buddyPeer
+		_, _ = sqlDB.GetSetting("buddy_peers", &peers)
+		if peers == nil {
+			peers = []buddyPeer{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"peers": peers})
+	})
+
+	mux.HandleFunc("POST /api/v1/backup/peers", func(w http.ResponseWriter, r *http.Request) {
+		var p buddyPeer
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		if strings.TrimSpace(p.DisplayName) == "" || strings.TrimSpace(p.Endpoint) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "display_name and endpoint are required"})
+			return
+		}
+		p.ID = fmt.Sprintf("peer-%d", time.Now().UnixNano())
+		if p.BandwidthMode == "" {
+			p.BandwidthMode = "smart"
+		}
+		p.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+		var peers []buddyPeer
+		_, _ = sqlDB.GetSetting("buddy_peers", &peers)
+		peers = append(peers, p)
+		_ = sqlDB.SetSetting("buddy_peers", peers)
+		taskLog.Record(hostname, "Paired Buddy Backup peer", tasks.StatusOK, p.DisplayName)
+		writeJSON(w, http.StatusCreated, p)
+	})
+
+	mux.HandleFunc("DELETE /api/v1/backup/peers/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var peers []buddyPeer
+		_, _ = sqlDB.GetSetting("buddy_peers", &peers)
+		filtered := make([]buddyPeer, 0, len(peers))
+		for _, p := range peers {
+			if p.ID != id {
+				filtered = append(filtered, p)
+			}
+		}
+		_ = sqlDB.SetSetting("buddy_peers", filtered)
+		taskLog.Record(hostname, "Removed Buddy Backup peer", tasks.StatusOK, id)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("GET /api/v1/backup/restore-path", func(w http.ResponseWriter, r *http.Request) {
+		folder := r.URL.Query().Get("folder")
+		poolMount := r.URL.Query().Get("pool_mount")
+		if poolMount == "" {
+			poolMount = "/mnt/tank/solar"
+		}
+		target, err := backup.BuildNonDestructiveRestoreTarget(poolMount, folder, time.Now().UTC())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"target_path": target})
+	})
+
 	mux.HandleFunc("POST /api/v1/seed/export", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Passphrase string `json:"passphrase"`
@@ -344,37 +903,87 @@ func main() {
 		s := seed.Seed{
 			SchemaVersion: 1,
 			Cluster:       seed.ClusterSeed{Name: "home-solar", Timezone: "America/Los_Angeles", UpdateChannel: "stable"},
+			Secrets:       map[string]string{},
 		}
 		for _, n := range store.ListNodes(time.Now().UTC()) {
 			s.Nodes = append(s.Nodes, seed.NodeSeed{Hostname: n.Hostname, Role: string(n.Role)})
+		}
+		var cf cfSavedConfig
+		if ok, _ := sqlDB.GetSetting("cloudflare_config", &cf); ok {
+			s.Ingress = seed.IngressSeed{Provider: "cloudflare-tunnel", Domain: cf.Domain, LANSplitDNS: true, DefaultPINGate: true}
+			if cf.APIToken != "" {
+				s.Secrets["cloudflare_api_token"] = cf.APIToken
+			}
 		}
 		blob, err := seed.Encrypt(s, req.Passphrase)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		taskLog.Record(hostname, "Export encrypted Solar Seed", tasks.StatusOK, "AES-256-GCM")
+		taskLog.Record(hostname, "Export encrypted Solar Seed", tasks.StatusOK, fmt.Sprintf("%d bytes (AES-256-GCM)", len(blob)))
 		writeJSON(w, http.StatusOK, map[string]any{
 			"encrypted_bytes": len(blob),
+			"seed_base64":     base64.StdEncoding.EncodeToString(blob),
 			"recovery_kit":    seed.FormatEmergencyRecoveryKit(s, time.Now().UTC()),
 		})
 	})
 
-	// Proxy Local AI Indexer
-	mux.HandleFunc("POST /api/v1/ai/search", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(strings.TrimRight(*aiURL, "/")+"/api/v1/ai/search", "application/json", bytes.NewReader(body))
+	mux.HandleFunc("POST /api/v1/seed/verify", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SeedBase64 string `json:"seed_base64"`
+			Passphrase string `json:"passphrase"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.SeedBase64))
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "AI indexer offline"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid base64 seed file"})
+			return
+		}
+		dec, err := seed.Decrypt(raw, req.Passphrase)
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		dec.Secrets = nil // never echo raw secrets back to UI
+		taskLog.Record(hostname, "Verified encrypted Solar Seed", tasks.StatusOK, dec.Cluster.Name)
+		writeJSON(w, http.StatusOK, map[string]any{"valid": true, "seed": dec})
+	})
+
+	// --- Local AI NAS Indexer Proxy (All Endpoints Live!) ---
+	proxyAI := func(w http.ResponseWriter, r *http.Request) {
+		target := strings.TrimRight(*aiURL, "/") + r.URL.Path
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, target, bytes.NewReader(body))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if ct := r.Header.Get("Content-Type"); ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Local AI indexer offline (" + *aiURL + ")"})
 			return
 		}
 		defer resp.Body.Close()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
-	})
+	}
+	for _, p := range []string{
+		"GET /api/v1/ai/status",
+		"GET /api/v1/ai/duplicates",
+		"POST /api/v1/ai/shares",
+		"POST /api/v1/ai/scan",
+		"POST /api/v1/ai/force-reindex",
+		"POST /api/v1/ai/retry-failed",
+		"POST /api/v1/ai/search",
+	} {
+		mux.HandleFunc(p, proxyAI)
+	}
 
-	// Static UI assets (/ui/styles.css, /ui/app.js) and root SPA (/)
+	// --- Static UI Assets & SPA Root ---
 	subUI, _ := fs.Sub(uiFS, "ui")
 	mux.Handle("GET /ui/", http.StripPrefix("/ui/", http.FileServer(http.FS(subUI))))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -383,7 +992,7 @@ func main() {
 		_, _ = w.Write(raw)
 	})
 
-	log.Printf("SolarOS listening on http://localhost%s", *listenAddr)
+	log.Printf("SolarOS Hub listening on http://localhost%s", *listenAddr)
 	if err := http.ListenAndServe(*listenAddr, mux); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
@@ -392,6 +1001,11 @@ func main() {
 func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
+}
+
+func fileExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

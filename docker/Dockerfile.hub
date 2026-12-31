@@ -1,0 +1,20 @@
+# Multi-stage production container for SolarOS Hub + Local AI Indexer (TrueNAS SCALE ready)
+FROM golang:1.26-alpine AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/solar-hub ./cmd/solar-hub
+
+FROM alpine:3.21
+RUN apk add --no-cache python3 ca-certificates tzdata
+WORKDIR /opt/solaros
+COPY --from=builder /out/solar-hub /usr/local/bin/solar-hub
+COPY catalog /opt/solaros/catalog
+COPY ai-engine /opt/solaros/ai-engine
+COPY docker/entrypoint.sh /usr/local/bin/solar-entrypoint.sh
+RUN chmod +x /usr/local/bin/solar-entrypoint.sh && mkdir -p /var/lib/solaros
+
+EXPOSE 7070
+VOLUME ["/var/lib/solaros"]
+ENTRYPOINT ["/usr/local/bin/solar-entrypoint.sh"]

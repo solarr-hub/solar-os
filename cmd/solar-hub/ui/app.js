@@ -3,8 +3,10 @@ const state = {
   category: 'all',
   metrics: null,
   nodes: [],
-  truenas: { connected: false, disks: [], pools: [], shares: [], apps: [], instances: [], alerts: [] },
+  truenas: { connected: false, disks: [], unused_disks: [], pools: [], shares: [], apps: [], instances: [], alerts: [] },
   catalog: { apps: [], games: [], vms: [] },
+  ingress: { cloudflare_connected: false, cloudflare: {}, routes: [] },
+  peers: [],
   tasks: []
 };
 
@@ -13,24 +15,26 @@ const CIRC = 2 * Math.PI * 25;
 function setRing(id, pct) {
   const el = document.getElementById(id);
   if (!el) return;
-  const clamped = Math.max(0, Math.min(100, pct || 0));
-  el.style.strokeDashoffset = (CIRC * (1 - clamped / 100)).toFixed(2);
+  el.style.strokeDashoffset = (CIRC * (1 - Math.max(0, Math.min(100, pct || 0)) / 100)).toFixed(2);
 }
 
 function fmtBytes(b) {
   if (!b) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   let i = 0, v = b;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v >= 100 ? 0 : 1)} ${u[i]}`;
 }
 
 function fmtUptime(sec) {
   if (!sec) return '--';
-  const d = Math.floor(sec / 86400);
-  const h = Math.floor((sec % 86400) / 3600);
-  const m = Math.floor((sec % 3600) / 60);
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
   return d > 0 ? `${d}d ${h}h ${m}m` : `${h}h ${m}m`;
+}
+
+function defaultPoolMount() {
+  const p = (state.truenas.pools || [])[0];
+  return p ? `/mnt/${p.name}` : '/mnt/tank';
 }
 
 function switchView(viewName, crumbTitle) {
@@ -39,6 +43,7 @@ function switchView(viewName, crumbTitle) {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + viewName));
   const label = crumbTitle || viewName.charAt(0).toUpperCase() + viewName.slice(1);
   document.getElementById('breadcrumb').innerHTML = `Datacenter / <strong>${label}</strong>`;
+  if (viewName === 'ai') loadAIStatus();
 }
 
 function openModal(id) { document.getElementById(id).classList.add('open'); }
@@ -66,24 +71,16 @@ function renderAreaChart(svgId, seriesList, maxY, ySuffix) {
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const grid = [0, 0.5, 1].map(f => {
     const y = padT + plotH * (1 - f);
-    const val = Math.round(maxY * f);
-    return `<line class="grid-line" x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}"/><text class="axis-label" x="2" y="${y+3}">${val}${ySuffix}</text>`;
+    return `<line class="grid-line" x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}"/><text class="axis-label" x="2" y="${y+3}">${Math.round(maxY*f)}${ySuffix}</text>`;
   }).join('');
-
   const paths = seriesList.map(s => {
     const pts = s.values || [];
     if (pts.length < 2) return '';
     const step = plotW / Math.max(1, pts.length - 1);
-    const coords = pts.map((v, i) => {
-      const x = padL + i * step;
-      const y = padT + plotH * (1 - Math.min(1, Math.max(0, v / (maxY || 1))));
-      return [x.toFixed(1), y.toFixed(1)];
-    });
+    const coords = pts.map((v, i) => [(padL + i * step).toFixed(1), (padT + plotH * (1 - Math.min(1, Math.max(0, v / (maxY || 1))))).toFixed(1)]);
     const line = coords.map((c, i) => (i === 0 ? `M${c[0]},${c[1]}` : `L${c[0]},${c[1]}`)).join(' ');
-    const area = `${line} L${coords[coords.length-1][0]},${padT+plotH} L${coords[0][0]},${padT+plotH} Z`;
-    return `<path d="${area}" fill="${s.fill}"/><path d="${line}" fill="none" stroke="${s.stroke}" stroke-width="1.8"/>`;
+    return `<path d="${line} L${coords[coords.length-1][0]},${padT+plotH} L${coords[0][0]},${padT+plotH} Z" fill="${s.fill}"/><path d="${line}" fill="none" stroke="${s.stroke}" stroke-width="1.8"/>`;
   }).join('');
-
   svg.innerHTML = grid + paths;
 }
 
@@ -97,7 +94,7 @@ function renderMetrics() {
 
   setRing('ringCpu', cpu);
   document.getElementById('valCpu').textContent = cpu.toFixed(1) + '%';
-  document.getElementById('subCpu').textContent = `${m.cpu_cores} logical cores · ${m.os}/${m.arch}`;
+  document.getElementById('subCpu').textContent = `${m.cpu_cores} cores · ${m.os}/${m.arch}`;
   document.getElementById('legCpu').textContent = cpu.toFixed(1) + '%';
 
   setRing('ringMem', memPct);
@@ -114,7 +111,6 @@ function renderMetrics() {
     { values: hist.map(p => p.mem_pct), stroke: '#a855f7', fill: 'rgba(168,85,247,0.12)' },
     { values: hist.map(p => p.cpu_pct), stroke: '#3b82f6', fill: 'rgba(59,130,246,0.16)' }
   ], 100, '%');
-
   const maxNet = Math.max(100, ...hist.map(p => Math.max(p.net_rx_kbps || 0, p.net_tx_kbps || 0)));
   renderAreaChart('chartNet', [
     { values: hist.map(p => p.net_rx_kbps || 0), stroke: '#22c55e', fill: 'rgba(34,197,94,0.14)' },
@@ -134,119 +130,106 @@ function renderClusterAndTree() {
   }).join('');
 
   const tn = state.truenas;
-  let treeHTML = `<div class="tree-row selected" onclick="switchView('summary','Datacenter')"><span class="dot ok"></span><span>Datacenter</span><span class="tree-metric">${nodes.length}</span></div><div class="tree-children">`;
+  let tree = `<div class="tree-row selected" onclick="switchView('summary','Datacenter')"><span class="dot ok"></span><span>Datacenter</span><span class="tree-metric">${nodes.length}</span></div><div class="tree-children">`;
   for (const n of nodes) {
-    const dotCls = n.status === 'online' ? 'ok' : (n.status === 'sleeping' ? 'warn' : 'err');
-    const cpuLabel = n.id === 'hub-local' && state.metrics ? state.metrics.current.cpu_pct.toFixed(0) + '%' : '';
-    treeHTML += `<div class="tree-row" onclick="switchView('summary','${n.hostname}')"><span class="dot ${dotCls}"></span><span>${n.hostname}</span><span class="tree-metric">${cpuLabel}</span></div>`;
+    const dCls = n.status === 'online' ? 'ok' : (n.status === 'sleeping' ? 'warn' : 'err');
+    const cpu = n.id === 'hub-local' && state.metrics ? state.metrics.current.cpu_pct.toFixed(0) + '%' : '';
+    tree += `<div class="tree-row" onclick="switchView('summary','${n.hostname}')"><span class="dot ${dCls}"></span><span>${n.hostname}</span><span class="tree-metric">${cpu}</span></div>`;
   }
   if (tn.connected) {
-    const tnHost = tn.system ? tn.system.hostname : tn.host;
-    treeHTML += `<div class="tree-row" onclick="switchView('storage','${tnHost}')"><span class="dot ok"></span><span>${tnHost} (TrueNAS)</span></div><div class="tree-children">`;
-    for (const p of (tn.pools || [])) {
-      treeHTML += `<div class="tree-row" onclick="switchView('storage','Pool: ${p.name}')"><span class="dot ${p.healthy ? 'ok' : 'err'}"></span><span>${p.name}</span><span class="tree-metric">${fmtBytes(p.size)}</span></div>`;
-    }
-    for (const a of (tn.apps || [])) {
-      treeHTML += `<div class="tree-row" onclick="switchView('apps','App: ${a.name}')"><span class="dot ${a.state === 'RUNNING' ? 'ok' : 'dim'}"></span><span>${a.name}</span></div>`;
-    }
-    for (const v of (tn.instances || [])) {
-      treeHTML += `<div class="tree-row" onclick="switchView('vms','VM: ${v.name}')"><span class="dot ${v.status === 'RUNNING' ? 'ok' : 'dim'}"></span><span>${v.name}</span></div>`;
-    }
-    treeHTML += `</div>`;
+    const h = tn.system ? tn.system.hostname : tn.host;
+    tree += `<div class="tree-row" onclick="switchView('storage','${h}')"><span class="dot ok"></span><span>${h}</span><span class="tree-metric">NAS</span></div><div class="tree-children">`;
+    for (const p of (tn.pools || [])) tree += `<div class="tree-row" onclick="switchView('storage','Pool: ${p.name}')"><span class="dot ${p.healthy?'ok':'err'}"></span><span>${p.name}</span><span class="tree-metric">${fmtBytes(p.size)}</span></div>`;
+    for (const a of (tn.apps || [])) tree += `<div class="tree-row" onclick="switchView('apps','${a.name}')"><span class="dot ${a.state==='RUNNING'?'ok':'dim'}"></span><span>${a.name}</span></div>`;
+    for (const v of (tn.instances || [])) tree += `<div class="tree-row" onclick="switchView('vms','${v.name}')"><span class="dot ${v.status==='RUNNING'?'ok':'dim'}"></span><span>${v.name}</span></div>`;
+    tree += `</div>`;
   }
-  treeHTML += `</div>`;
-  document.getElementById('clusterTree').innerHTML = treeHTML;
+  tree += `</div>`;
+  document.getElementById('clusterTree').innerHTML = tree;
 }
 
 function renderTrueNASViews() {
   const tn = state.truenas;
-  const dot = document.getElementById('tnDot');
-  const lbl = document.getElementById('tnPillLabel');
-  const banner = document.getElementById('tnBanner');
-
   document.getElementById('navPoolsCount').textContent = (tn.pools || []).length;
   document.getElementById('navSharesCount').textContent = (tn.shares || []).length;
   document.getElementById('navAppsCount').textContent = (tn.apps || []).length;
   document.getElementById('navVMsCount').textContent = (tn.instances || []).length;
+  document.getElementById('tnDisconnectBtn').style.display = tn.connected ? 'inline-flex' : 'none';
 
   if (tn.connected) {
-    dot.className = 'dot ok';
-    lbl.textContent = tn.system ? tn.system.hostname : 'TrueNAS Connected';
-    banner.style.display = 'none';
+    document.getElementById('tnDot').className = 'dot ok';
+    document.getElementById('tnPillLabel').textContent = tn.system ? tn.system.hostname : 'TrueNAS Online';
+    document.getElementById('tnBanner').style.display = 'none';
     const total = (tn.pools || []).reduce((a, p) => a + (p.size || 0), 0);
     const alloc = (tn.pools || []).reduce((a, p) => a + (p.allocated || 0), 0);
     const pct = total > 0 ? (alloc / total) * 100 : 0;
     setRing('ringPool', pct);
     document.getElementById('valPool').textContent = total > 0 ? pct.toFixed(1) + '%' : '0 Pools';
-    document.getElementById('subPool').textContent = total > 0 ? `${fmtBytes(alloc)} / ${fmtBytes(total)}` : 'No pools yet';
+    document.getElementById('subPool').textContent = total > 0 ? `${fmtBytes(alloc)} / ${fmtBytes(total)}` : 'Ready to create pool';
   } else {
-    dot.className = 'dot dim';
-    lbl.textContent = 'Connect TrueNAS';
-    banner.style.display = 'flex';
+    document.getElementById('tnDot').className = 'dot dim';
+    document.getElementById('tnPillLabel').textContent = 'Connect TrueNAS';
+    document.getElementById('tnBanner').style.display = 'flex';
     setRing('ringPool', 0);
     document.getElementById('valPool').textContent = '--';
     document.getElementById('subPool').textContent = 'Not connected';
   }
 
-  // Summary Workloads Card
+  // Summary Workloads
   if (!tn.connected) {
-    document.getElementById('workloadsSummary').innerHTML = `<div style="color:var(--muted);font-size:12.5px;padding:12px 0;">Connect your TrueNAS SCALE server to view and control running Docker apps and Incus VMs here.</div>`;
+    document.getElementById('workloadsSummary').innerHTML = `<div style="color:var(--muted);font-size:12.5px;padding:12px 0;">Connect TrueNAS SCALE to manage running apps and VMs.</div>`;
   } else {
     const rows = [
       ...(tn.apps || []).map(a => `<tr><td><strong>${a.name}</strong></td><td>App</td><td><span class="badge ${a.state.toLowerCase()}">${a.state}</span></td><td style="text-align:right"><button class="btn ghost sm" onclick="tnAppAct('${a.name}','${a.state==='RUNNING'?'stop':'start'}')">${a.state==='RUNNING'?'Stop':'Start'}</button></td></tr>`),
       ...(tn.instances || []).map(v => `<tr><td><strong>${v.name}</strong></td><td>${v.type}</td><td><span class="badge ${v.status.toLowerCase()}">${v.status}</span></td><td style="text-align:right"><button class="btn ghost sm" onclick="tnVmAct('${v.id}','${v.status==='RUNNING'?'stop':'start'}')">${v.status==='RUNNING'?'Stop':'Start'}</button></td></tr>`)
     ];
-    document.getElementById('workloadsSummary').innerHTML = rows.length
-      ? `<table><thead><tr><th>Name</th><th>Type</th><th>State</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>`
-      : `<div style="color:var(--muted);font-size:12.5px;">No apps or VMs deployed on TrueNAS yet.</div>`;
+    document.getElementById('workloadsSummary').innerHTML = rows.length ? `<table><thead><tr><th>Name</th><th>Type</th><th>State</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : `<div style="color:var(--muted);font-size:12.5px;">No apps or VMs deployed yet.</div>`;
   }
 
-  // Storage View
+  // Storage
   if (!tn.connected) {
-    document.getElementById('storageContent').innerHTML = `<div class="empty"><h3>TrueNAS SCALE Not Connected</h3><p>Link your TrueNAS SCALE server to inspect physical drive bays, SMART temperatures, SAS sector formats, and ZFS pools.</p><button class="btn" onclick="openModal('modalTrueNAS')">Connect TrueNAS SCALE</button></div>`;
+    document.getElementById('storageContent').innerHTML = `<div class="empty"><h3>TrueNAS SCALE Not Connected</h3><p>Connect TrueNAS SCALE to view drive bays, create ZFS pools, initialize SolarOS datasets, and run scrubs.</p><button class="btn" onclick="openModal('modalTrueNAS')">Connect TrueNAS</button></div>`;
   } else {
     const poolsHTML = (tn.pools || []).map(p => {
       const pct = p.size ? ((p.allocated / p.size) * 100).toFixed(1) : 0;
-      return `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">${p.name}</div><span class="badge ${p.healthy?'ok':'err'}">${p.status}</span></div><div style="display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-bottom:6px;"><span>${fmtBytes(p.allocated)} used</span><span>${fmtBytes(p.free)} free of ${fmtBytes(p.size)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div></div>`;
+      return `<div class="card" style="margin-bottom:12px;"><div class="card-head"><div class="card-title">${p.name} <span class="badge ${p.healthy?'ok':'err'}" style="margin-left:6px;">${p.status}</span></div><div style="display:flex;gap:6px;"><button class="btn ghost sm" onclick="initSolarPool('${p.name}')">Init Solar Datasets</button><button class="btn ghost sm" onclick="scrubPool(${p.id})">Scrub</button></div></div><div style="display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-bottom:6px;"><span>${fmtBytes(p.allocated)} used</span><span>${fmtBytes(p.free)} free of ${fmtBytes(p.size)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div></div>`;
     }).join('');
-    const disksHTML = `<div class="card"><div class="card-head"><div class="card-title">Drive Bays (${(tn.disks||[]).length})</div></div><div class="drive-grid">${(tn.disks||[]).map(d => {
-      const sasWarn = (d.sectorsize === 520 || d.sectorsize === 528) ? `<span class="badge warn">520B SAS</span>` : `<span class="badge info">${d.type || 'DISK'}</span>`;
-      return `<div class="drive-bay"><div style="display:flex;justify-content:space-between;align-items:center;"><strong>/dev/${d.name}</strong>${sasWarn}</div><div style="color:var(--muted);font-size:12px;">${d.model || 'Disk'}</div><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--dim);"><span>${fmtBytes(d.size)}</span><span>${d.pool ? 'Pool: ' + d.pool : 'Available'}</span></div></div>`;
+    const disksHTML = `<div class="card"><div class="card-head"><div class="card-title">Drive Bays (${(tn.disks||[]).length}) · Unused: ${(tn.unused_disks||[]).length}</div></div><div class="drive-grid">${(tn.disks||[]).map(d => {
+      const badge = (d.sectorsize === 520 || d.sectorsize === 528) ? `<span class="badge warn">520B SAS</span>` : `<span class="badge info">${d.type||'DISK'}</span>`;
+      return `<div class="drive-bay"><div style="display:flex;justify-content:space-between;align-items:center;"><strong>/dev/${d.name}</strong>${badge}</div><div style="color:var(--muted);font-size:12px;">${d.model || 'Disk'}</div><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--dim);"><span>${fmtBytes(d.size)}</span><span>${d.pool ? 'Pool: ' + d.pool : 'Unused'}</span></div></div>`;
     }).join('')}</div></div>`;
     document.getElementById('storageContent').innerHTML = poolsHTML + disksHTML;
   }
 
-  // Folders View
+  // Folders
   if (!tn.connected) {
-    document.getElementById('foldersContent').innerHTML = `<div class="empty"><h3>TrueNAS SCALE Not Connected</h3><p>Connect TrueNAS SCALE to browse and create SMB, NFS, and macOS Time Machine shared folders.</p><button class="btn" onclick="openModal('modalTrueNAS')">Connect TrueNAS SCALE</button></div>`;
+    document.getElementById('foldersContent').innerHTML = `<div class="empty"><h3>TrueNAS SCALE Not Connected</h3><p>Connect TrueNAS SCALE to manage SMB, NFS, and macOS Time Machine shares.</p><button class="btn" onclick="openModal('modalTrueNAS')">Connect TrueNAS</button></div>`;
   } else {
-    document.getElementById('foldersContent').innerHTML = `<div class="card"><table><thead><tr><th>Folder</th><th>Path</th><th>Access</th><th>Time Machine</th><th>Status</th></tr></thead><tbody>${
-      (tn.shares || []).map(s => `<tr><td><strong>${s.name}</strong></td><td style="font-family:monospace;color:var(--muted)">${s.path}</td><td>${s.guestok ? 'Public' : 'Private'}</td><td>${s.timemachine ? 'Enabled' : 'Off'}</td><td><span class="badge ${s.enabled?'ok':'offline'}">${s.enabled?'Active':'Disabled'}</span></td></tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">No SMB shares configured yet.</td></tr>'
+    document.getElementById('foldersContent').innerHTML = `<div class="card"><table><thead><tr><th>Folder</th><th>Path</th><th>Access</th><th>Time Machine</th><th></th></tr></thead><tbody>${
+      (tn.shares || []).map(s => `<tr><td><strong>${s.name}</strong></td><td style="font-family:monospace;color:var(--muted)">${s.path}</td><td>${s.guestok ? 'Public' : 'Private'}</td><td>${s.timemachine ? 'Enabled' : 'Off'}</td><td style="text-align:right"><button class="btn danger sm" onclick="deleteShare(${s.id})">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">No SMB shares configured.</td></tr>'
     }</tbody></table></div>`;
   }
 
-  // Installed Apps on TrueNAS
+  // Installed Apps
   document.getElementById('installedAppsWrap').innerHTML = tn.connected && (tn.apps || []).length
     ? `<div class="card"><div class="card-head"><div class="card-title">Installed on TrueNAS (${tn.apps.length})</div></div><table><thead><tr><th>Application</th><th>Version</th><th>Status</th><th></th></tr></thead><tbody>${
-        tn.apps.map(a => `<tr><td><strong>${a.name}</strong></td><td>${a.human_version || '--'}</td><td><span class="badge ${a.state.toLowerCase()}">${a.state}</span></td><td style="text-align:right"><button class="btn ghost sm" onclick="tnAppAct('${a.name}','${a.state==='RUNNING'?'stop':'start'}')">${a.state==='RUNNING'?'Stop':'Start'}</button></td></tr>`).join('')
-      }</tbody></table></div>`
-    : '';
+        tn.apps.map(a => `<tr><td><strong>${a.name}</strong></td><td>${a.human_version || '--'}</td><td><span class="badge ${a.state.toLowerCase()}">${a.state}</span></td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="tnAppAct('${a.name}','${a.state==='RUNNING'?'stop':'start'}')">${a.state==='RUNNING'?'Stop':'Start'}</button><button class="btn ghost sm" onclick="tnAppAct('${a.name}','upgrade')">Update</button><button class="btn danger sm" onclick="tnAppAct('${a.name}','delete')">Delete</button></td></tr>`).join('')
+      }</tbody></table></div>` : '';
 
-  // Live VMs on TrueNAS
+  // Live VMs
   document.getElementById('liveVmsWrap').innerHTML = tn.connected && (tn.instances || []).length
-    ? `<div class="card"><div class="card-head"><div class="card-title">Active Instances on TrueNAS (${tn.instances.length})</div></div><table><thead><tr><th>Name</th><th>Type</th><th>vCPU</th><th>Memory</th><th>Status</th><th></th></tr></thead><tbody>${
-        tn.instances.map(v => `<tr><td><strong>${v.name}</strong></td><td>${v.type}</td><td>${v.cpu || '--'}</td><td>${fmtBytes(v.memory)}</td><td><span class="badge ${v.status.toLowerCase()}">${v.status}</span></td><td style="text-align:right"><button class="btn ghost sm" onclick="tnVmAct('${v.id}','${v.status==='RUNNING'?'stop':'start'}')">${v.status==='RUNNING'?'Stop':'Start'}</button></td></tr>`).join('')
-      }</tbody></table></div>`
-    : '';
+    ? `<div class="card"><div class="card-head"><div class="card-title">Active Instances (${tn.instances.length})</div></div><table><thead><tr><th>Name</th><th>Type</th><th>vCPU</th><th>Memory</th><th>Status</th><th></th></tr></thead><tbody>${
+        tn.instances.map(v => `<tr><td><strong>${v.name}</strong></td><td>${v.type}</td><td>${v.cpu || '--'}</td><td>${fmtBytes(v.memory)}</td><td><span class="badge ${v.status.toLowerCase()}">${v.status}</span></td><td style="text-align:right;display:flex;gap:6px;justify-content:flex-end;"><button class="btn ghost sm" onclick="tnVmAct('${v.id}','${v.status==='RUNNING'?'stop':'start'}')">${v.status==='RUNNING'?'Stop':'Start'}</button><button class="btn danger sm" onclick="tnVmAct('${v.id}','delete')">Delete</button></td></tr>`).join('')
+      }</tbody></table></div>` : '';
 
-  // Health View
+  // Health
   if (!tn.connected) {
-    document.getElementById('healthContent').innerHTML = `<div class="empty"><h3>Host Telemetry Active · TrueNAS Alerts Not Linked</h3><p>Connect your TrueNAS SCALE node to stream live ZFS scrub, SMART, UPS, and hardware alerts alongside SolarOS diagnostics.</p><button class="btn" onclick="openModal('modalTrueNAS')">Connect TrueNAS SCALE</button></div>`;
+    document.getElementById('healthContent').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">TrueNAS Alerts</div></div><div style="color:var(--muted);font-size:12.5px;">Connect TrueNAS SCALE to pull live ZFS, SMART, and UPS alerts. Click <strong>Run Diagnostics</strong> above for host checks.</div></div>`;
   } else {
-    const alerts = tn.alerts || [];
+    const alerts = (tn.alerts || []).filter(a => !a.dismissed);
     document.getElementById('healthContent').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">TrueNAS System Alerts (${alerts.length})</div></div>${
-      alerts.length ? alerts.map(a => `<div style="padding:9px 0;border-bottom:1px solid var(--border);display:flex;gap:10px;align-items:center;"><span class="badge ${a.level==='CRITICAL'?'err':(a.level==='WARNING'?'warn':'info')}">${a.level}</span><span>${a.formatted}</span></div>`).join('')
-      : '<div style="color:#4ade80;font-size:13px;">All TrueNAS checks healthy — zero active alerts.</div>'
+      alerts.length ? alerts.map(a => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;"><div><span class="badge ${a.level==='CRITICAL'?'err':(a.level==='WARNING'?'warn':'info')}" style="margin-right:8px;">${a.level}</span><span>${a.formatted}</span></div><button class="btn ghost sm" onclick="dismissAlert('${a.uuid}')">Dismiss</button></div>`).join('')
+      : '<div style="color:#4ade80;font-size:13px;">Zero active TrueNAS alerts.</div>'
     }</div>`;
   }
 }
@@ -254,29 +237,45 @@ function renderTrueNASViews() {
 function renderCatalog() {
   const apps = state.catalog.apps || [];
   const cats = ['all', ...new Set(apps.map(a => a.category))];
-  document.getElementById('appFilterBar').innerHTML = cats.map(c =>
-    `<button class="chip ${state.category===c?'active':''}" onclick="setCategory('${c}')">${c.charAt(0).toUpperCase()+c.slice(1)}</button>`
-  ).join('');
-
+  document.getElementById('appFilterBar').innerHTML = cats.map(c => `<button class="chip ${state.category===c?'active':''}" onclick="setCategory('${c}')">${c.charAt(0).toUpperCase()+c.slice(1)}</button>`).join('');
   const q = (document.getElementById('globalSearch').value || '').toLowerCase();
   const filtered = apps.filter(a => (state.category === 'all' || a.category === state.category) && (!q || a.name.toLowerCase().includes(q) || a.description.toLowerCase().includes(q)));
+
   document.getElementById('appCatalogGrid').innerHTML = filtered.map(a =>
     `<div class="app-tile"><div class="app-head"><div class="app-name">${a.name}</div><span class="badge info">${a.category}</span></div>` +
     `<div class="app-desc">${a.description}</div>` +
-    `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${a.preferred_node_role || 'storage-hub'}${a.port ? ' · :' + a.port : ''}</span><span style="font-size:11.5px;color:#60a5fa">${a.default_subdomain ? a.default_subdomain + '.domain' : 'LAN'}</span></div></div>`
+    `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${a.port ? ':' + a.port : 'stack'}</span><button class="btn ghost sm" onclick="openDeploy('catalog','${a.id}','${a.name.replace(/'/g,'')}')">Install</button></div></div>`
   ).join('');
 
   document.getElementById('gamesCatalogGrid').innerHTML = (state.catalog.games || []).map(g =>
     `<div class="app-tile"><div class="app-head"><div class="app-name">${g.name}</div><span class="badge ok">${g.protocol.toUpperCase()} ${g.default_port}</span></div>` +
     `<div class="app-desc">${g.description}</div>` +
-    `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${(g.recommended_ram_mb/1024).toFixed(0)} GB RAM rec</span><span style="font-size:11.5px;color:var(--muted)">Mods: ${g.mod_source || 'none'}</span></div></div>`
+    `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${(g.recommended_ram_mb/1024).toFixed(0)} GB rec</span><button class="btn ghost sm" onclick="openDeploy('game','${g.id}','${g.name.replace(/'/g,'')}',${Math.round(g.recommended_ram_mb/1024)},${g.default_port})">Deploy</button></div></div>`
   ).join('');
 
   document.getElementById('vmTemplatesGrid').innerHTML = (state.catalog.vms || []).map(v =>
     `<div class="app-tile"><div class="app-head"><div class="app-name">${v.name}</div><span class="badge info">${v.category}</span></div>` +
     `<div class="app-desc">${v.description}</div>` +
-    `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${v.default_cpus} vCPU · ${(v.default_ram_mb/1024).toFixed(0)} GB · ${v.default_disk_gb} GB</span>${v.require_tpm ? '<span class="badge info">TPM 2.0</span>' : ''}</div></div>`
+    `<div class="app-foot"><span style="font-size:11.5px;color:var(--dim)">${v.default_cpus}c · ${(v.default_ram_mb/1024).toFixed(0)} GB</span><button class="btn ghost sm" onclick="prefillVM('${v.id}',${v.default_cpus},${Math.round(v.default_ram_mb/1024)})">Use Template</button></div></div>`
   ).join('');
+}
+
+function renderIngressAndBackups() {
+  const ing = state.ingress || {};
+  if (!ing.cloudflare_connected) {
+    document.getElementById('ingressStatusBox').innerHTML = `<div class="empty" style="padding:20px;"><h3>No Tunnel Connected</h3><p>Connect Cloudflare API to automatically provision a managed tunnel and DNS CNAME records.</p><button class="btn sm" onclick="openModal('modalCF')">Connect Cloudflare</button></div>`;
+  } else {
+    document.getElementById('ingressStatusBox').innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong>${ing.cloudflare.domain}</strong><span class="badge ok">Active</span></div><div style="font-size:12px;color:var(--muted);margin-bottom:12px;">Tunnel: <code>${ing.cloudflare.tunnel_name}</code> (${ing.cloudflare.tunnel_id})</div><button class="btn ghost sm" onclick="deployCloudflared()">Deploy cloudflared to TrueNAS</button>`;
+  }
+  const routes = ing.routes || [];
+  document.getElementById('ingressRoutesBox').innerHTML = routes.length
+    ? `<table><thead><tr><th>Hostname</th><th>Target</th><th>Auth</th></tr></thead><tbody>${routes.map(r => `<tr><td><strong>${r.subdomain}.${r.domain}</strong></td><td style="font-family:monospace;color:var(--muted)">${r.target}</td><td><span class="badge info">${r.auth_mode}</span></td></tr>`).join('')}</tbody></table>`
+    : `<div style="color:var(--muted);font-size:12.5px;">No exposed routes yet.</div>`;
+
+  const peers = state.peers || [];
+  document.getElementById('buddyPeersBox').innerHTML = peers.length
+    ? `<table><thead><tr><th>Peer</th><th>Endpoint</th><th>Quota</th><th>Mode</th><th></th></tr></thead><tbody>${peers.map(p => `<tr><td><strong>${p.display_name}</strong></td><td style="font-family:monospace;color:var(--muted)">${p.endpoint}</td><td>${p.quota_given_gb} GB</td><td>${p.bandwidth_mode}</td><td style="text-align:right"><button class="btn danger sm" onclick="deletePeer('${p.id}')">Remove</button></td></tr>`).join('')}</tbody></table>`
+    : `<div class="empty" style="padding:20px;"><h3>No Buddy Paired</h3><p>Pair another SolarOS node over WireGuard/Tailscale for AES-256 encrypted offsite backups.</p><button class="btn sm" onclick="openModal('modalBuddy')">+ Pair Buddy</button></div>`;
 }
 
 function renderTasks() {
@@ -287,147 +286,281 @@ function renderTasks() {
   ).join('');
 }
 
-window.setCategory = c => { state.category = c; renderCatalog(); };
-window.tnAppAct = async (name, action) => {
-  await fetch(`/api/v1/truenas/apps/${encodeURIComponent(name)}/${action}`, { method: 'POST' });
-  await refreshAll();
+// Live AI Indexer Functions
+async function loadAIStatus() {
+  const line = document.getElementById('aiStatusLine');
+  try {
+    const res = await fetch('/api/v1/ai/status');
+    const data = await res.json();
+    if (!res.ok) { line.textContent = data.error || 'Indexer offline'; return; }
+    const c = data.counts || {};
+    line.innerHTML = `Indexed: <b style="color:var(--ok)">${c.indexed || 0}</b> &middot; Pending: <b>${c.pending || 0}</b> &middot; Failed: <b style="color:var(--err)">${c.failed || 0}</b>`;
+    const shares = data.shares || [];
+    document.getElementById('aiSharesWrap').innerHTML = shares.length
+      ? `<div class="card"><div class="card-head"><div class="card-title">Indexed Folders (${shares.length})</div></div><table><thead><tr><th>Share</th><th>Path</th><th></th></tr></thead><tbody>${shares.map(s => `<tr><td><strong>${s.share_id}</strong></td><td style="font-family:monospace;color:var(--muted)">${s.root_path}</td><td style="text-align:right"><button class="btn ghost sm" onclick="forceReindex('${s.share_id}')">Force Re-Index</button></td></tr>`).join('')}</tbody></table></div>`
+      : '';
+  } catch (e) { line.textContent = 'Local AI Indexer offline'; }
+}
+
+window.forceReindex = async (shareId) => {
+  await fetch('/api/v1/ai/force-reindex', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({share_id: shareId}) });
+  loadAIStatus();
 };
-window.tnVmAct = async (id, action) => {
-  await fetch(`/api/v1/truenas/vms/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
-  await refreshAll();
+
+// Actions exposed to onclick
+window.setCategory = c => { state.category = c; renderCatalog(); };
+window.tnAppAct = async (name, action) => { await fetch(`/api/v1/truenas/apps/${encodeURIComponent(name)}/${action}`, { method: 'POST' }); await refreshAll(); };
+window.tnVmAct = async (id, action) => { await fetch(`/api/v1/truenas/vms/${encodeURIComponent(id)}/${action}`, { method: 'POST' }); await refreshAll(); };
+window.scrubPool = async (id) => { await fetch(`/api/v1/truenas/pools/${id}/scrub`, { method: 'POST' }); await refreshAll(); };
+window.initSolarPool = async (name) => { await fetch(`/api/v1/truenas/pools/${encodeURIComponent(name)}/init-solar`, { method: 'POST' }); await refreshAll(); };
+window.deleteShare = async (id) => { await fetch(`/api/v1/truenas/shares/${id}`, { method: 'DELETE' }); await refreshAll(); };
+window.dismissAlert = async (uuid) => { await fetch(`/api/v1/truenas/alerts/${encodeURIComponent(uuid)}/dismiss`, { method: 'POST' }); await refreshAll(); };
+window.deletePeer = async (id) => { await fetch(`/api/v1/backup/peers/${encodeURIComponent(id)}`, { method: 'DELETE' }); await refreshAll(); };
+window.deployCloudflared = async () => {
+  const res = await fetch('/api/v1/truenas/apps/deploy', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({kind: 'cloudflared'}) });
+  const d = await res.json();
+  if (!res.ok) alert(d.error || 'Deploy failed');
+  refreshAll();
+};
+window.openDeploy = (kind, id, title, ram, port) => {
+  document.getElementById('depKind').value = kind;
+  document.getElementById('depId').value = id;
+  document.getElementById('depTitle').textContent = 'Deploy ' + title;
+  document.getElementById('depName').value = id;
+  document.getElementById('depPool').value = defaultPoolMount();
+  document.getElementById('depGameFields').style.display = kind === 'game' ? 'block' : 'none';
+  if (ram) document.getElementById('depRam').value = ram;
+  if (port) document.getElementById('depPort').value = port;
+  document.getElementById('depErr').style.display = 'none';
+  openModal('modalDeploy');
+};
+window.prefillVM = (tpl, cpus, ram) => {
+  document.getElementById('vmNameInput').value = tpl + '-1';
+  document.getElementById('vmIsoInput').value = tpl;
+  document.getElementById('vmCpuInput').value = cpus;
+  document.getElementById('vmRamInput').value = ram;
+  openModal('modalVM');
 };
 
 async function pollMetrics() {
-  try {
-    state.metrics = await (await fetch('/api/v1/system/metrics')).json();
-    renderMetrics();
-  } catch (_) {}
+  try { state.metrics = await (await fetch('/api/v1/system/metrics')).json(); renderMetrics(); } catch (_) {}
 }
 
 async function refreshAll() {
-  const [nodesRes, tnRes, catRes, tasksRes] = await Promise.all([
+  const [nodesRes, tnRes, catRes, ingRes, peersRes, tasksRes] = await Promise.all([
     fetch('/api/v1/cluster/nodes').then(r => r.json()),
     fetch('/api/v1/truenas/snapshot').then(r => r.json()),
     fetch('/api/v1/catalog').then(r => r.json()),
+    fetch('/api/v1/ingress/status').then(r => r.json()),
+    fetch('/api/v1/backup/peers').then(r => r.json()),
     fetch('/api/v1/tasks').then(r => r.json())
   ]);
   state.nodes = nodesRes.nodes || [];
   state.truenas = tnRes || state.truenas;
   state.catalog = catRes || state.catalog;
+  state.ingress = ingRes || state.ingress;
+  state.peers = peersRes.peers || [];
   state.tasks = tasksRes.tasks || [];
   renderClusterAndTree();
   renderTrueNASViews();
   renderCatalog();
+  renderIngressAndBackups();
   renderTasks();
 }
 
-// Modal Triggers
-['truenasPill', 'summaryConnectBtn', 'bannerConnectBtn'].forEach(id => {
-  const el = document.getElementById(id);
-  if (el) el.addEventListener('click', () => openModal('modalTrueNAS'));
-});
-['openJoinBtn', 'tableAddNodeBtn'].forEach(id => {
-  const el = document.getElementById(id);
-  if (el) el.addEventListener('click', async () => {
-    openModal('modalJoin');
-    const tok = await (await fetch('/api/v1/cluster/tokens', { method: 'POST' })).json();
-    document.getElementById('joinCmdBox').textContent = `solar-agent --hub ${location.origin} --token ${tok.token} --role ai-compute`;
-    refreshAll();
-  });
-});
-document.getElementById('copyJoinBtn').addEventListener('click', () => {
-  navigator.clipboard.writeText(document.getElementById('joinCmdBox').textContent);
-});
+// Event Wiring
+['truenasPill', 'summaryConnectBtn', 'bannerConnectBtn'].forEach(id => document.getElementById(id).addEventListener('click', () => openModal('modalTrueNAS')));
+['openJoinBtn', 'tableAddNodeBtn'].forEach(id => document.getElementById(id).addEventListener('click', async () => {
+  openModal('modalJoin');
+  const tok = await (await fetch('/api/v1/cluster/tokens', { method: 'POST' })).json();
+  document.getElementById('joinCmdBox').textContent = `solar-agent --hub ${location.origin} --token ${tok.token} --role ai-compute`;
+  refreshAll();
+}));
+document.getElementById('copyJoinBtn').addEventListener('click', () => navigator.clipboard.writeText(document.getElementById('joinCmdBox').textContent));
+
 document.getElementById('tnSubmitBtn').addEventListener('click', async () => {
-  const errEl = document.getElementById('tnError');
-  errEl.style.display = 'none';
+  const errEl = document.getElementById('tnError'); errEl.style.display = 'none';
   const res = await fetch('/api/v1/truenas/connect', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      host: document.getElementById('tnHostInput').value,
-      api_key: document.getElementById('tnKeyInput').value,
-      insecure_skip_verify: document.getElementById('tnInsecure').checked
-    })
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host: document.getElementById('tnHostInput').value, api_key: document.getElementById('tnKeyInput').value, insecure_skip_verify: document.getElementById('tnInsecure').checked })
   });
   const data = await res.json();
-  if (!res.ok) {
-    errEl.textContent = data.error || 'Connection failed';
-    errEl.style.display = 'block';
-    return;
-  }
-  closeModals();
-  refreshAll();
+  if (!res.ok) { errEl.textContent = data.error || 'Connection failed'; errEl.style.display = 'block'; return; }
+  closeModals(); refreshAll();
+});
+document.getElementById('tnDisconnectBtn').addEventListener('click', async () => {
+  await fetch('/api/v1/truenas/disconnect', { method: 'POST' });
+  closeModals(); refreshAll();
 });
 
-document.getElementById('newShareBtn').addEventListener('click', () => openModal('modalShare'));
+document.getElementById('openCreatePoolBtn').addEventListener('click', () => {
+  const box = document.getElementById('unusedDiskChecks');
+  const disks = state.truenas.unused_disks || [];
+  box.innerHTML = disks.length ? disks.map(d => `<label style="display:flex;align-items:center;gap:8px;padding:4px 0;"><input type="checkbox" class="pool-disk-cb" value="${d.name}" checked style="width:auto;" /><span><strong>/dev/${d.name}</strong> · ${d.model || 'Disk'} (${fmtBytes(d.size)})</span></label>`).join('')
+    : '<div style="color:var(--muted);font-size:12px;">No unused disks detected (connect TrueNAS with extra unformatted drives).</div>';
+  document.getElementById('poolErr').style.display = 'none';
+  openModal('modalPool');
+});
+document.getElementById('poolCreateSubmit').addEventListener('click', async () => {
+  const errEl = document.getElementById('poolErr'); errEl.style.display = 'none';
+  const disks = Array.from(document.querySelectorAll('.pool-disk-cb:checked')).map(cb => cb.value);
+  const res = await fetch('/api/v1/truenas/pools', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: document.getElementById('poolNameInput').value, topology: document.getElementById('poolTopoSelect').value, disks }) });
+  const data = await res.json();
+  if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  closeModals(); refreshAll();
+});
+
+document.getElementById('newShareBtn').addEventListener('click', () => {
+  document.getElementById('shPath').value = defaultPoolMount() + '/solar/data';
+  openModal('modalShare');
+});
 document.getElementById('shSubmitBtn').addEventListener('click', async () => {
-  const errEl = document.getElementById('shErr');
-  errEl.style.display = 'none';
-  const res = await fetch('/api/v1/truenas/shares', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+  const errEl = document.getElementById('shErr'); errEl.style.display = 'none';
+  const res = await fetch('/api/v1/truenas/shares', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: document.getElementById('shName').value, path: document.getElementById('shPath').value, create_dataset: document.getElementById('shCreateDs').checked, guest_ok: document.getElementById('shGuest').checked, time_machine: document.getElementById('shTM').checked }) });
+  const data = await res.json();
+  if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  closeModals(); refreshAll();
+});
+
+document.getElementById('openMediaStackBtn').addEventListener('click', () => openDeploy('media-suite', 'solar-media-suite', 'Full Media Suite'));
+document.getElementById('depSubmitBtn').addEventListener('click', async () => {
+  const errEl = document.getElementById('depErr'); errEl.style.display = 'none';
+  const res = await fetch('/api/v1/truenas/apps/deploy', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({
-      name: document.getElementById('shName').value,
-      path: document.getElementById('shPath').value,
-      guest_ok: document.getElementById('shGuest').checked,
-      time_machine: document.getElementById('shTM').checked
+      kind: document.getElementById('depKind').value,
+      id: document.getElementById('depId').value,
+      app_name: document.getElementById('depName').value,
+      pool_mount: document.getElementById('depPool').value,
+      ram_gb: parseInt(document.getElementById('depRam').value, 10) || 6,
+      port: parseInt(document.getElementById('depPort').value, 10) || 25565,
+      mc_loader: document.getElementById('depLoader').value
     })
   });
   const data = await res.json();
   if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
-  closeModals();
+  closeModals(); refreshAll();
+});
+
+document.getElementById('openComposeBtn').addEventListener('click', () => { document.getElementById('cmpPool').value = defaultPoolMount(); openModal('modalCompose'); });
+document.getElementById('cmpWrapBtn').addEventListener('click', async () => {
+  const res = await (await fetch('/api/v1/catalog/wrap-compose', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ stack_id: document.getElementById('cmpId').value || 'custom', yaml: document.getElementById('cmpYaml').value }) })).json();
+  const out = document.getElementById('cmpOut'); out.style.display = 'block'; out.textContent = res.normalized_yaml || res.error;
+});
+document.getElementById('cmpDeployBtn').addEventListener('click', async () => {
+  const res = await fetch('/api/v1/truenas/apps/deploy', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind: 'custom', app_name: document.getElementById('cmpId').value || 'custom', pool_mount: document.getElementById('cmpPool').value, custom_yaml: document.getElementById('cmpYaml').value }) });
+  const data = await res.json();
+  const out = document.getElementById('cmpOut'); out.style.display = 'block'; out.textContent = res.ok ? 'Deployed to TrueNAS SCALE!' : data.error;
   refreshAll();
 });
 
 document.getElementById('openModBrowserBtn').addEventListener('click', () => { openModal('modalMods'); searchMods(); });
 document.getElementById('modGoBtn').addEventListener('click', searchMods);
 async function searchMods() {
-  const q = document.getElementById('modSearchInput').value;
-  const loader = document.getElementById('modLoader').value;
-  const list = document.getElementById('modList');
-  list.innerHTML = '<div style="color:var(--muted);padding:12px;">Searching Modrinth...</div>';
+  const q = document.getElementById('modSearchInput').value, loader = document.getElementById('modLoader').value;
+  const list = document.getElementById('modList'); list.innerHTML = '<div style="color:var(--muted);padding:12px;">Searching Modrinth...</div>';
   const res = await (await fetch(`/api/v1/arcade/mods/search?loader=${encodeURIComponent(loader)}&version=1.21.4&q=${encodeURIComponent(q)}`)).json();
-  list.innerHTML = (res.hits || []).map(m =>
-    `<div style="padding:10px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:12px;"><div><strong>${m.title}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px;">${m.description}</div></div><span class="badge ok" style="height:fit-content;">${(m.downloads/1e6).toFixed(1)}M</span></div>`
-  ).join('') || `<div style="color:var(--muted);padding:12px;">${res.error || 'No results.'}</div>`;
+  list.innerHTML = (res.hits || []).map(m => `<div style="padding:10px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:12px;"><div><strong>${m.title}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px;">${m.description}</div></div><span class="badge ok" style="height:fit-content;">${(m.downloads/1e6).toFixed(1)}M</span></div>`).join('') || `<div style="color:var(--muted);padding:12px;">${res.error || 'No results.'}</div>`;
 }
 
 document.getElementById('openIsoModalBtn').addEventListener('click', () => openModal('modalVM'));
 document.getElementById('vmDetectBtn').addEventListener('click', async () => {
-  const iso = document.getElementById('vmIsoInput').value;
-  const res = await (await fetch('/api/v1/vms/detect-iso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ iso }) })).json();
-  const out = document.getElementById('vmDetectOut');
-  out.style.display = 'block';
-  out.textContent = JSON.stringify(res, null, 2);
+  const res = await (await fetch('/api/v1/vms/detect-iso', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ iso: document.getElementById('vmIsoInput').value }) })).json();
+  const out = document.getElementById('vmDetectOut'); out.style.display = 'block'; out.textContent = JSON.stringify(res, null, 2);
+});
+document.getElementById('vmCreateBtn').addEventListener('click', async () => {
+  const errEl = document.getElementById('vmErr'); errEl.style.display = 'none';
+  const res = await fetch('/api/v1/truenas/vms', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: document.getElementById('vmNameInput').value, type: 'VM', image: document.getElementById('vmIsoInput').value, cpus: parseInt(document.getElementById('vmCpuInput').value, 10) || 4, memory_gb: parseInt(document.getElementById('vmRamInput').value, 10) || 8 }) });
+  const data = await res.json();
+  if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  closeModals(); refreshAll();
 });
 
+// AI Search Events
+document.getElementById('openAddAIShareBtn').addEventListener('click', () => openModal('modalAIShare'));
+document.getElementById('aiShareSubmit').addEventListener('click', async () => {
+  const errEl = document.getElementById('aiShareErr'); errEl.style.display = 'none';
+  const res = await fetch('/api/v1/ai/shares', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ share_id: document.getElementById('aiShareId').value || 'docs', root_path: document.getElementById('aiSharePath').value }) });
+  const data = await res.json();
+  if (!res.ok) { errEl.textContent = data.error || 'Failed'; errEl.style.display = 'block'; return; }
+  closeModals(); loadAIStatus();
+});
+document.getElementById('aiSearchBtn').addEventListener('click', runAISearch);
+document.getElementById('aiQueryInput').addEventListener('keydown', e => { if (e.key === 'Enter') runAISearch(); });
+async function runAISearch() {
+  const q = document.getElementById('aiQueryInput').value;
+  const res = await (await fetch('/api/v1/ai/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: q, limit: 20 }) })).json();
+  const hits = res.results || [];
+  document.getElementById('aiResultsWrap').innerHTML = hits.length
+    ? `<div class="card"><table><thead><tr><th>File</th><th>Share</th><th>Modality</th><th>Snippet</th></tr></thead><tbody>${hits.map(h => `<tr><td><strong>${h.rel_path}</strong></td><td>${h.share_id}</td><td><span class="badge info">${h.modality}</span></td><td style="color:var(--muted);font-size:12px;">${(h.snippet||'').slice(0,120)}</td></tr>`).join('')}</tbody></table></div>`
+    : `<div class="card" style="color:var(--muted);">No matches found (index a folder first via <strong>+ Index Folder</strong>).</div>`;
+}
+document.getElementById('aiRetryBtn').addEventListener('click', async () => { await fetch('/api/v1/ai/retry-failed', { method: 'POST' }); loadAIStatus(); });
+document.getElementById('aiDupsBtn').addEventListener('click', async () => {
+  const data = await (await fetch('/api/v1/ai/duplicates')).json();
+  const dups = data.duplicates || [];
+  document.getElementById('aiResultsWrap').innerHTML = dups.length
+    ? `<div class="card"><div class="card-head"><div class="card-title">Duplicate Groups (${dups.length})</div></div>${dups.map(d => `<div style="padding:8px 0;border-bottom:1px solid var(--border);"><strong>Reclaimable: ${fmtBytes(d.reclaimable_bytes)}</strong><div style="color:var(--muted);font-size:12px;">${d.files.map(f => f.rel_path).join(' &middot; ')}</div></div>`).join('')}</div>`
+    : `<div class="card" style="color:#4ade80;">No duplicate files detected across indexed shares.</div>`;
+});
+
+// Cloudflare & Routes
+document.getElementById('openCfModalBtn').addEventListener('click', () => openModal('modalCF'));
+document.getElementById('cfSubmitBtn').addEventListener('click', async () => {
+  const errEl = document.getElementById('cfErr'); errEl.style.display = 'none';
+  const res = await fetch('/api/v1/ingress/cloudflare/connect', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ account_id: document.getElementById('cfAcc').value, zone_id: document.getElementById('cfZone').value, domain: document.getElementById('cfDomain').value, api_token: document.getElementById('cfToken').value }) });
+  const data = await res.json();
+  if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  closeModals(); refreshAll();
+});
+document.getElementById('openAddRouteBtn').addEventListener('click', () => openModal('modalRoute'));
+document.getElementById('rtSubmitBtn').addEventListener('click', async () => {
+  const errEl = document.getElementById('rtErr'); errEl.style.display = 'none';
+  const res = await fetch('/api/v1/ingress/routes', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ app: document.getElementById('rtApp').value, subdomain: document.getElementById('rtSub').value, target: document.getElementById('rtTarget').value, mode: 'cloudflare-tunnel', auth_mode: document.getElementById('rtAuth').value }) });
+  const data = await res.json();
+  if (!res.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  closeModals(); refreshAll();
+});
+
+// Buddy Backup & Real File Download for Solar Seed
+document.getElementById('openPairBuddyBtn').addEventListener('click', () => openModal('modalBuddy'));
+document.getElementById('bdSubmitBtn').addEventListener('click', async () => {
+  await fetch('/api/v1/backup/peers', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ display_name: document.getElementById('bdName').value, endpoint: document.getElementById('bdEnd').value, quota_given_gb: parseInt(document.getElementById('bdGive').value, 10) || 2000, bandwidth_mode: document.getElementById('bdBw').value }) });
+  closeModals(); refreshAll();
+});
 document.getElementById('openSeedModalBtn').addEventListener('click', () => openModal('modalSeed'));
 document.getElementById('seedExportBtn').addEventListener('click', async () => {
   const pass = document.getElementById('seedPassInput').value;
-  const res = await (await fetch('/api/v1/seed/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passphrase: pass }) })).json();
+  const res = await (await fetch('/api/v1/seed/export', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ passphrase: pass }) })).json();
   closeModals();
-  const box = document.getElementById('seedOutputBox');
-  box.style.display = 'block';
-  box.textContent = res.recovery_kit ? `${res.recovery_kit}\nEncrypted payload: ${res.encrypted_bytes} bytes` : (res.error || 'Failed');
+  if (res.seed_base64) {
+    const raw = Uint8Array.from(atob(res.seed_base64), c => c.charCodeAt(0));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([raw], { type: 'application/octet-stream' }));
+    a.download = 'solar-seed.enc';
+    a.click();
+  }
+  const box = document.getElementById('seedOutputBox'); box.style.display = 'block';
+  box.textContent = res.recovery_kit ? `${res.recovery_kit}\nDownloaded solar-seed.enc (${res.encrypted_bytes} bytes)` : (res.error || 'Failed');
   refreshAll();
 });
 
-document.getElementById('openComposeBtn').addEventListener('click', () => openModal('modalCompose'));
-document.getElementById('cmpWrapBtn').addEventListener('click', async () => {
-  const res = await (await fetch('/api/v1/catalog/wrap-compose', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ stack_id: document.getElementById('cmpId').value || 'custom', yaml: document.getElementById('cmpYaml').value })
-  })).json();
-  const out = document.getElementById('cmpOut');
-  out.style.display = 'block';
-  out.textContent = res.normalized_yaml || res.error;
+// Diagnostics & Updates
+document.getElementById('runHealthBtn').addEventListener('click', async () => {
+  const rep = await (await fetch('/api/v1/diagnostics/run', { method: 'POST' })).json();
+  document.getElementById('diagResultsWrap').innerHTML = `<div class="card"><div class="card-head"><div class="card-title">20-Point Diagnostics (${rep.pass_count} pass / ${rep.warn_count} warn / ${rep.fail_count} fail)</div><span class="badge ${rep.overall_status}">${rep.overall_status}</span></div><table><thead><tr><th>Check</th><th>Status</th><th>Details</th></tr></thead><tbody>${(rep.checks||[]).map(c => `<tr><td><strong>${c.name}</strong></td><td><span class="badge ${c.status}">${c.status}</span></td><td style="color:var(--muted)">${c.summary}${c.action ? ' — ' + c.action : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  refreshAll();
+});
+document.getElementById('checkUpdatesBtn').addEventListener('click', async () => {
+  const res = await fetch('/api/v1/truenas/updates');
+  const d = await res.json();
+  const b = document.getElementById('updatesBanner'); b.style.display = 'block';
+  b.innerHTML = `<div class="banner"><div class="banner-text">${res.ok ? `TrueNAS Updates: <strong>${d.status}</strong> ${d.version || ''}` : d.error}</div></div>`;
+  refreshAll();
 });
 
 document.getElementById('refreshAllBtn').addEventListener('click', refreshAll);
 document.getElementById('storageRefreshBtn').addEventListener('click', refreshAll);
-document.getElementById('runHealthBtn').addEventListener('click', refreshAll);
 document.getElementById('globalSearch').addEventListener('input', renderCatalog);
 
 pollMetrics();

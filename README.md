@@ -40,25 +40,27 @@ solar-os/
 
 ---
 
-## Testing SolarOS Right Now (2 Easy Ways)
+## Testing SolarOS Right Now (3 Ways)
 
-### Option 1: Test the Real Bootable ISO in a Proxmox VE VM *(Recommended)*
-Every push to `main` builds a real hybrid UEFI + BIOS Debian ISO via GitHub Actions and publishes it to the rolling **`preview-latest`** release:
-1. In **Proxmox VE** → click your ISO storage (e.g., `local`) → **ISO Images** → **Download from URL**:
-   ```text
-   https://github.com/solarr-hub/solar-os/releases/download/preview-latest/solaros-amd64.iso
+### Option 1: 1-Click Deploy on a TrueNAS SCALE VM in Proxmox *(Recommended)*
+1. Spin up a **TrueNAS SCALE Community Edition (24.10+ / 25.04+)** VM in Proxmox (4 GB+ RAM, 20 GB boot disk + 2–3 extra virtual disks to test ZFS pools).
+2. In TrueNAS → **Apps → Discover Apps → Custom App → Install via YAML**, paste [`deploy/truenas-compose.yml`](./deploy/truenas-compose.yml) (pulls `ghcr.io/solarr-hub/solar-hub:latest` automatically)—or over TrueNAS SSH run:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/solarr-hub/solar-os/main/installer/install-on-truenas.sh | sudo bash
    ```
-2. Create a VM: **2+ vCPU**, **4 GB+ RAM**, **20 GB+ boot disk** (plus optional extra virtual disks to test ZFS RAID pools!), attach `solaros-amd64.iso`, and click **Start**.
-3. Wait ~4–6 minutes for the unattended installer to finish & reboot → the VM console prints your live URL:
-   - **Command Deck:** `http://<vm-ip>:7070`
-   - **Custom Media UI:** `http://<vm-ip>:7070/watch`
-   - **SSH:** `solar` / `solar`
+3. Open `http://<truenas-vm-ip>:7070`, click **Connect TrueNAS**, enter `https://127.0.0.1` + an API key from TrueNAS → **Settings → API Keys**.
 
-### Option 2: Instant Silent Local Preview on Windows (Zero VM Required)
+### Option 2: Boot the Standalone Unattended Debian ISO in Proxmox
+Paste into **Proxmox → ISO Images → Download from URL**:
+```text
+https://github.com/solarr-hub/solar-os/releases/download/preview-latest/solaros-amd64.iso
+```
+
+### Option 3: Instant Silent Local Preview on Windows (Zero VM Required)
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\run-local-preview.ps1
 ```
-Then open `http://localhost:7070` (Command Deck) and `http://localhost:7070/watch` (Custom Media UI).
+Open `http://localhost:7070`. *(Note: the custom Jellyfin client lives as its own standalone Docker app in [`apps/media-client/`](./apps/media-client) and publishes to `ghcr.io/solarr-hub/solar-media:latest`.)*
 
 ---
 

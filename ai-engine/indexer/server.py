@@ -1,4 +1,4 @@
-"""SolarOS AI Indexer HTTP API Server (standard library WSGI/HTTP ready with zero mandatory binary deps)."""
+"""SolarOS AI Indexer HTTP API Server."""
 
 from __future__ import annotations
 
@@ -12,6 +12,9 @@ from engine import SolarAIEngine
 
 def make_handler(engine: SolarAIEngine):
     class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
         def _send(self, code: int, payload: Any) -> None:
             raw = json.dumps(payload).encode("utf-8")
             self.send_response(code)
@@ -30,7 +33,10 @@ def make_handler(engine: SolarAIEngine):
             if self.path == "/health":
                 self._send(200, {"status": "ok", "service": "solar-ai-indexer"})
             elif self.path == "/api/v1/ai/status":
-                self._send(200, engine.status_summary())
+                shares = [dict(r) for r in engine.conn.execute("SELECT * FROM ai_shares").fetchall()]
+                summary = engine.status_summary()
+                summary["shares"] = shares
+                self._send(200, summary)
             elif self.path == "/api/v1/ai/duplicates":
                 self._send(200, {"duplicates": engine.find_duplicates()})
             else:
@@ -40,16 +46,21 @@ def make_handler(engine: SolarAIEngine):
             body = self._read_json()
             if self.path == "/api/v1/ai/shares":
                 engine.configure_share(body["share_id"], body["root_path"], body.get("enabled", True))
-                self._send(200, {"ok": True})
+                queued = engine.scan_share(body["share_id"], force=False)
+                processed = engine.process_local_batch("local-hub", limit=250)
+                self._send(200, {"ok": True, "queued": queued, "processed": processed})
             elif self.path == "/api/v1/ai/scan":
-                n = engine.scan_share(body["share_id"], force=False)
-                self._send(200, {"queued": n})
+                queued = engine.scan_share(body["share_id"], force=False)
+                processed = engine.process_local_batch("local-hub", limit=250)
+                self._send(200, {"queued": queued, "processed": processed})
             elif self.path == "/api/v1/ai/force-reindex":
-                n = engine.force_reindex(body["share_id"])
-                self._send(200, {"queued": n, "forced": True})
+                queued = engine.force_reindex(body["share_id"])
+                processed = engine.process_local_batch("local-hub", limit=250)
+                self._send(200, {"queued": queued, "processed": processed, "forced": True})
             elif self.path == "/api/v1/ai/retry-failed":
-                n = engine.retry_failed()
-                self._send(200, {"requeued": n})
+                requeued = engine.retry_failed()
+                processed = engine.process_local_batch("local-hub", limit=250)
+                self._send(200, {"requeued": requeued, "processed": processed})
             elif self.path == "/api/v1/ai/search":
                 hits = engine.hybrid_search(body.get("query", ""), limit=int(body.get("limit", 20)))
                 self._send(200, {"results": [h.__dict__ for h in hits]})
@@ -81,7 +92,7 @@ def main() -> None:
 
     engine = SolarAIEngine(args.db)
     srv = ThreadingHTTPServer((args.listen, args.port), make_handler(engine))
-    print(f"SolarOS AI Indexer listening on http://{args.listen}:{args.port}")
+    print(f"SolarOS AI Indexer listening on http://{args.listen}:{args.port}", flush=True)
     srv.serve_forever()
 
 

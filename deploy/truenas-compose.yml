@@ -1,0 +1,18 @@
+# SolarOS — 1-Click TrueNAS SCALE Custom App YAML
+# In TrueNAS SCALE: Apps -> Discover Apps -> Custom App -> Install via YAML -> Paste this file!
+# Then open http://<your-truenas-ip>:7070 and connect using your TrueNAS API Key.
+
+services:
+  solar-hub:
+    image: ghcr.io/solarr-hub/solar-hub:latest
+    container_name: solar-hub
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - TZ=America/Los_Angeles
+    volumes:
+      - solaros_state:/var/lib/solaros
+      - /mnt:/mnt:ro # Read-only access for opt-in Local AI NAS indexing across TrueNAS pools
+
+volumes:
+  solaros_state:

@@ -1,0 +1,151 @@
+package apps
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/solarr-hub/solar-os/internal/arcade"
+)
+
+// RenderAppCompose builds a clean TrueNAS SCALE Custom App Docker Compose YAML from a Tier 2 AppManifest.
+func RenderAppCompose(m AppManifest, poolMount, tz string) string {
+	if strings.TrimSpace(poolMount) == "" {
+		poolMount = "/mnt/tank"
+	}
+	if strings.TrimSpace(tz) == "" {
+		tz = "America/Los_Angeles"
+	}
+	mount := strings.TrimRight(poolMount, "/")
+	var b strings.Builder
+	b.WriteString("services:\n")
+	fmt.Fprintf(&b, "  %s:\n", sanitizeServiceName(m.ID))
+	fmt.Fprintf(&b, "    image: %s\n", m.Image)
+	fmt.Fprintf(&b, "    container_name: solar-%s\n", sanitizeServiceName(m.ID))
+	b.WriteString("    restart: unless-stopped\n")
+	b.WriteString("    environment:\n")
+	fmt.Fprintf(&b, "      - TZ=%s\n", tz)
+	b.WriteString("      - PUID=1000\n")
+	b.WriteString("      - PGID=1000\n")
+	for k, v := range m.EnvDefaults {
+		fmt.Fprintf(&b, "      - %s=%s\n", k, v)
+	}
+	if m.Port > 0 {
+		b.WriteString("    ports:\n")
+		fmt.Fprintf(&b, "      - \"%d:%d\"\n", m.Port, m.Port)
+	}
+	b.WriteString("    volumes:\n")
+	fmt.Fprintf(&b, "      - %s/solar/appdata/%s:/config\n", mount, sanitizeServiceName(m.ID))
+	if m.Category == "photos" {
+		fmt.Fprintf(&b, "      - %s/solar/photos:/photos\n", mount)
+	}
+	if m.Category == "media" {
+		fmt.Fprintf(&b, "      - %s/solar/data:/data\n", mount)
+	}
+	if m.GPUPassthrough == "auto" {
+		b.WriteString("    devices:\n")
+		b.WriteString("      - /dev/dri:/dev/dri\n")
+	}
+	return b.String()
+}
+
+// RenderGameCompose generates a clean TrueNAS SCALE Docker Compose YAML for any of SolarOS's 20+ game servers.
+func RenderGameCompose(g arcade.GameBlueprint, serverName, poolMount string, ramGB, port int, mcType string) string {
+	if strings.TrimSpace(poolMount) == "" {
+		poolMount = "/mnt/tank"
+	}
+	if ramGB <= 0 {
+		ramGB = g.RecommendedRAM / 1024
+		if ramGB <= 0 {
+			ramGB = 4
+		}
+	}
+	if port <= 0 {
+		port = g.DefaultPort
+	}
+	svc := sanitizeServiceName(serverName)
+	if svc == "" {
+		svc = sanitizeServiceName(g.ID)
+	}
+	mount := strings.TrimRight(poolMount, "/")
+
+	var b strings.Builder
+	b.WriteString("services:\n")
+	fmt.Fprintf(&b, "  %s:\n", svc)
+	fmt.Fprintf(&b, "    image: %s\n", g.Image)
+	fmt.Fprintf(&b, "    container_name: solar-game-%s\n", svc)
+	b.WriteString("    restart: unless-stopped\n")
+	b.WriteString("    environment:\n")
+	b.WriteString("      - EULA=TRUE\n")
+	fmt.Fprintf(&b, "      - MEMORY=%dG\n", ramGB)
+	if strings.HasPrefix(g.ID, "minecraft-java") {
+		if strings.TrimSpace(mcType) == "" {
+			mcType = "FABRIC"
+		}
+		fmt.Fprintf(&b, "      - TYPE=%s\n", strings.ToUpper(mcType))
+	}
+	b.WriteString("    ports:\n")
+	switch strings.ToLower(g.Protocol) {
+	case "tcp":
+		fmt.Fprintf(&b, "      - \"%d:%d/tcp\"\n", port, g.DefaultPort)
+	case "udp":
+		fmt.Fprintf(&b, "      - \"%d:%d/udp\"\n", port, g.DefaultPort)
+	default:
+		fmt.Fprintf(&b, "      - \"%d:%d/tcp\"\n", port, g.DefaultPort)
+		fmt.Fprintf(&b, "      - \"%d:%d/udp\"\n", port, g.DefaultPort)
+	}
+	b.WriteString("    volumes:\n")
+	fmt.Fprintf(&b, "      - %s/solar/gameservers/%s:/data\n", mount, svc)
+	return b.String()
+}
+
+// RenderMediaSuiteCompose loads catalog/stacks/media-suite/docker-compose.yml and interpolates
+// the target TrueNAS pool paths so it deploys cleanly as a single TrueNAS SCALE Custom App.
+func RenderMediaSuiteCompose(templatePath, poolMount, tz string) (string, error) {
+	raw, err := os.ReadFile(templatePath)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(poolMount) == "" {
+		poolMount = "/mnt/tank"
+	}
+	if strings.TrimSpace(tz) == "" {
+		tz = "America/Los_Angeles"
+	}
+	mount := strings.TrimRight(poolMount, "/")
+	replacer := strings.NewReplacer(
+		"${PUID}", "1000",
+		"${PGID}", "1000",
+		"${TZ}", tz,
+		"${SOLAR_DATA_ROOT}", mount+"/solar/data",
+		"${SOLAR_APPDATA_ROOT}", mount+"/solar/appdata",
+		"${VPN_SERVICE_PROVIDER}", "custom",
+		"${VPN_TYPE}", "wireguard",
+		"${WIREGUARD_CONF_PATH}", mount+"/solar/appdata/gluetun/wg0.conf",
+	)
+	return replacer.Replace(string(raw)), nil
+}
+
+// RenderCloudflaredCompose builds a minimal cloudflared connector container for 1-click deployment on TrueNAS SCALE.
+func RenderCloudflaredCompose(tunnelToken string) string {
+	return fmt.Sprintf(`services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: solar-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token %s
+`, strings.TrimSpace(tunnelToken))
+}
+
+func sanitizeServiceName(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		} else if r == '_' || r == ' ' {
+			b.WriteRune('-')
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}

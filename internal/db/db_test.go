@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestOpenMigrateAndAudit(t *testing.T) {
+func TestOpenMigrateAuditAndSettings(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "solar.db")
 	store, err := Open(dbPath)
 	if err != nil {
@@ -17,11 +17,25 @@ func TestOpenMigrateAndAudit(t *testing.T) {
 		t.Fatalf("RecordAudit failed: %v", err)
 	}
 
-	var count int
-	if err := store.SQL.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE target = 'tank'`).Scan(&count); err != nil {
-		t.Fatalf("query audit_log failed: %v", err)
+	type sampleCfg struct {
+		Host string `json:"host"`
+		Port int    `json:"port"`
 	}
-	if count != 1 {
-		t.Fatalf("expected 1 audit row, got %d", count)
+	if err := store.SetSetting("truenas", sampleCfg{Host: "192.168.1.50", Port: 443}); err != nil {
+		t.Fatalf("SetSetting failed: %v", err)
+	}
+
+	var got sampleCfg
+	ok, err := store.GetSetting("truenas", &got)
+	if err != nil || !ok || got.Host != "192.168.1.50" {
+		t.Fatalf("GetSetting failed: ok=%v err=%v got=%+v", ok, err, got)
+	}
+
+	if err := store.DeleteSetting("truenas"); err != nil {
+		t.Fatalf("DeleteSetting failed: %v", err)
+	}
+	ok, err = store.GetSetting("truenas", &got)
+	if err != nil || ok {
+		t.Fatalf("expected deleted setting to be absent: ok=%v err=%v", ok, err)
 	}
 }

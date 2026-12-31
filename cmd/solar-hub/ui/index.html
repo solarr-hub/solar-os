@@ -8,7 +8,6 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Bar -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
@@ -23,7 +22,7 @@
 
       <div class="search-wrap">
         <svg class="s-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="globalSearch" type="text" placeholder="Search nodes, apps, games, VMs, or indexed files..." />
+        <input id="globalSearch" type="text" placeholder="Filter apps, games, VMs, or jump to AI Search..." />
         <kbd>Ctrl K</kbd>
       </div>
 
@@ -36,7 +35,6 @@
       </div>
     </header>
 
-    <!-- Main 2-Pane Workspace -->
     <div class="workspace">
       <aside class="sidebar">
         <div class="side-section">System</div>
@@ -63,6 +61,10 @@
         <button class="nav-item" data-view="vms">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
           Virtual Machines <span class="nav-count" id="navVMsCount">0</span>
+        </button>
+        <button class="nav-item" data-view="ai">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>
+          AI Search
         </button>
         <button class="nav-item" data-view="network">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -108,7 +110,7 @@
             </div>
             <div class="gauge-card">
               <svg class="ring" viewBox="0 0 64 64"><circle class="track" cx="32" cy="32" r="25"/><circle id="ringPool" class="fill" cx="32" cy="32" r="25" stroke="#22c55e" stroke-dasharray="157.08" stroke-dashoffset="157.08"/></svg>
-              <div><div class="gauge-label">Storage Pools</div><div class="gauge-val" id="valPool">--</div><div class="gauge-sub" id="subPool">TrueNAS not linked</div></div>
+              <div><div class="gauge-label">Storage Pools</div><div class="gauge-val" id="valPool">--</div><div class="gauge-sub" id="subPool">Not connected</div></div>
             </div>
             <div class="gauge-card">
               <svg class="ring" viewBox="0 0 64 64"><circle class="track" cx="32" cy="32" r="25"/><circle id="ringNodes" class="fill" cx="32" cy="32" r="25" stroke="#f59e0b" stroke-dasharray="157.08" stroke-dashoffset="0"/></svg>
@@ -165,7 +167,8 @@
           <div class="page-head">
             <h1>Storage Pools &amp; Disks</h1>
             <div class="page-actions">
-              <button class="btn ghost sm" id="storageRefreshBtn">Rescan Disks</button>
+              <button class="btn ghost sm" id="storageRefreshBtn">Rescan</button>
+              <button class="btn sm" id="openCreatePoolBtn">+ Create ZFS Pool</button>
             </div>
           </div>
           <div id="storageContent"></div>
@@ -188,6 +191,7 @@
             <h1>Applications</h1>
             <div class="page-actions">
               <button class="btn ghost sm" id="openComposeBtn">Import Compose</button>
+              <button class="btn sm" id="openMediaStackBtn">Deploy Media Suite</button>
             </div>
           </div>
           <div id="installedAppsWrap" style="margin-bottom:16px;"></div>
@@ -221,25 +225,44 @@
           </div>
         </section>
 
-        <!-- NETWORK / REMOTE ACCESS -->
+        <!-- LOCAL AI SEARCH -->
+        <section id="view-ai" class="view">
+          <div class="page-head">
+            <h1>Local AI Search &amp; Indexer</h1>
+            <div class="page-actions">
+              <button class="btn ghost sm" id="aiRetryBtn">Retry Failed</button>
+              <button class="btn ghost sm" id="aiDupsBtn">Find Duplicates</button>
+              <button class="btn sm" id="openAddAIShareBtn">+ Index Folder</button>
+            </div>
+          </div>
+          <div class="card" style="margin-bottom:12px;">
+            <div style="display:flex;gap:8px;margin-bottom:10px;">
+              <input id="aiQueryInput" type="text" placeholder="Search indexed files, documents, notes, or media..." style="flex:1;background:var(--input);border:1px solid var(--border-strong);color:var(--text);border-radius:7px;padding:8px 11px;font-size:13px;" />
+              <button class="btn" id="aiSearchBtn">Search</button>
+            </div>
+            <div id="aiStatusLine" style="font-size:12px;color:var(--muted);">Checking indexer...</div>
+          </div>
+          <div id="aiSharesWrap" style="margin-bottom:12px;"></div>
+          <div id="aiResultsWrap"></div>
+        </section>
+
+        <!-- REMOTE ACCESS -->
         <section id="view-network" class="view">
           <div class="page-head">
             <h1>Remote Access &amp; Domains</h1>
             <div class="page-actions">
+              <button class="btn ghost sm" id="openAddRouteBtn">+ Expose App</button>
               <button class="btn sm" id="openCfModalBtn">Connect Cloudflare Tunnel</button>
             </div>
           </div>
           <div class="grid-2">
             <div class="card">
-              <div class="card-head"><div class="card-title">Tunnel &amp; Domain Status</div></div>
-              <div id="ingressStatusBox" class="empty" style="border-style:solid;padding:20px;">
-                <h3>No Tunnel Configured</h3>
-                <p>Connect a Cloudflare API Token or self-hosted Pangolin Relay to expose selected apps with automatic HTTPS, PIN/Passkey auth, and GeoIP filtering.</p>
-              </div>
+              <div class="card-head"><div class="card-title">Cloudflare Tunnel</div></div>
+              <div id="ingressStatusBox"></div>
             </div>
             <div class="card">
-              <div class="card-head"><div class="card-title">Device Approvals</div></div>
-              <div id="approvalsBox"><div style="color:var(--muted);font-size:12.5px;">No pending Smart TV or console requests.</div></div>
+              <div class="card-head"><div class="card-title">Published Routes</div></div>
+              <div id="ingressRoutesBox"></div>
             </div>
           </div>
         </section>
@@ -249,21 +272,19 @@
           <div class="page-head">
             <h1>Backups &amp; Recovery</h1>
             <div class="page-actions">
+              <button class="btn ghost sm" id="openPairBuddyBtn">+ Pair Buddy</button>
               <button class="btn sm" id="openSeedModalBtn">Export Solar Seed</button>
             </div>
           </div>
           <div class="grid-2">
             <div class="card">
               <div class="card-head"><div class="card-title">Buddy Backup Peers</div></div>
-              <div class="empty" style="padding:22px;">
-                <h3>No Buddy Paired</h3>
-                <p>Pair another SolarOS node over WireGuard/Tailscale for zero-knowledge AES-256 offsite backups with non-destructive folder restores.</p>
-              </div>
+              <div id="buddyPeersBox"></div>
             </div>
             <div class="card">
-              <div class="card-head"><div class="card-title">Solar Seed Configuration Backup</div></div>
-              <div style="color:var(--muted);font-size:12.5px;line-height:1.6;">
-                Export an Argon2id + AES-256-GCM encrypted <code>solar-seed.enc</code> snapshot of your cluster nodes, pools, apps, and ingress routes so a reformatted server rebuilds cleanly.
+              <div class="card-head"><div class="card-title">Solar Seed Recovery</div></div>
+              <div style="color:var(--muted);font-size:12.5px;line-height:1.55;">
+                Exports an Argon2id + AES-256-GCM encrypted <code>solar-seed.enc</code> snapshot and printable recovery sheet.
               </div>
               <div id="seedOutputBox" class="codebox" style="display:none;"></div>
             </div>
@@ -273,12 +294,15 @@
         <!-- HEALTH -->
         <section id="view-health" class="view">
           <div class="page-head">
-            <h1>System Health &amp; Alerts</h1>
+            <h1>System Health &amp; Updates</h1>
             <div class="page-actions">
+              <button class="btn ghost sm" id="checkUpdatesBtn">Check TrueNAS Updates</button>
               <button class="btn sm" id="runHealthBtn">Run Diagnostics</button>
             </div>
           </div>
-          <div id="healthContent"></div>
+          <div id="updatesBanner" style="display:none;margin-bottom:12px;"></div>
+          <div id="healthContent" style="margin-bottom:12px;"></div>
+          <div id="diagResultsWrap"></div>
         </section>
       </main>
     </div>
@@ -286,7 +310,7 @@
     <!-- Bottom Collapsible Proxmox Task Bar -->
     <footer class="taskbar" id="taskbar">
       <div class="taskbar-head" id="taskbarToggle">
-        <span><strong>Tasks</strong> &nbsp;·&nbsp; <span id="taskSummary">Ready</span></span>
+        <span><strong>Tasks</strong> &nbsp;&middot;&nbsp; <span id="taskSummary">Ready</span></span>
         <span id="taskChevron">&#9650; Expand</span>
       </div>
       <div class="taskbar-body">
@@ -301,19 +325,35 @@
   <!-- Connect TrueNAS Modal -->
   <div class="modal-backdrop" id="modalTrueNAS">
     <div class="modal">
-      <h2>Connect TrueNAS SCALE</h2>
-      <div class="sub">Connect via TrueNAS SCALE WebSocket API (<code>/api/current</code>) using an API key from TrueNAS &rarr; Settings &rarr; API Keys.</div>
+      <h2>TrueNAS SCALE Connection</h2>
+      <div class="sub">Uses TrueNAS SCALE WebSocket API (<code>/api/current</code>). Generate an API key in TrueNAS &rarr; Settings &rarr; API Keys.</div>
       <div class="field"><label>Server Host or IP</label><input id="tnHostInput" type="text" placeholder="https://192.168.1.50" /></div>
       <div class="field"><label>TrueNAS API Key</label><input id="tnKeyInput" type="password" placeholder="1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" /></div>
       <div class="field" style="display:flex;align-items:center;gap:8px;">
         <input id="tnInsecure" type="checkbox" checked style="width:auto;" />
-        <label for="tnInsecure" style="margin:0;">Allow self-signed HTTPS certificate (standard on LAN TrueNAS)</label>
+        <label for="tnInsecure" style="margin:0;">Allow self-signed HTTPS certificate</label>
       </div>
       <div id="tnError" style="color:var(--err);font-size:12px;display:none;margin-top:6px;"></div>
       <div class="modal-foot">
+        <button class="btn danger" id="tnDisconnectBtn" style="margin-right:auto;display:none;">Disconnect</button>
         <button class="btn ghost" data-close>Cancel</button>
         <button class="btn" id="tnSubmitBtn">Connect</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Create ZFS Pool Modal -->
+  <div class="modal-backdrop" id="modalPool">
+    <div class="modal">
+      <h2>Create ZFS Pool</h2>
+      <div class="sub">Formats selected unused TrueNAS disks into a new OpenZFS pool.</div>
+      <div class="field"><label>Pool Name</label><input id="poolNameInput" type="text" value="tank" /></div>
+      <div class="field"><label>Topology</label>
+        <select id="poolTopoSelect"><option value="MIRROR">Mirror (2+ drives)</option><option value="RAIDZ1">RAIDZ1 (3+ drives)</option><option value="RAIDZ2">RAIDZ2 (4+ drives)</option><option value="STRIPE">Stripe / Single (1+ drives)</option></select>
+      </div>
+      <div class="field"><label>Unused Disks</label><div id="unusedDiskChecks" style="max-height:150px;overflow-y:auto;border:1px solid var(--border);border-radius:7px;padding:8px;"></div></div>
+      <div id="poolErr" style="color:var(--err);font-size:12px;display:none;"></div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="poolCreateSubmit">Create Pool</button></div>
     </div>
   </div>
 
@@ -321,31 +361,44 @@
   <div class="modal-backdrop" id="modalJoin">
     <div class="modal">
       <h2>Join Device to Cluster</h2>
-      <div class="sub">Run this command on an AI PC, laptop, or secondary server to pair it into your SolarOS cluster.</div>
-      <div id="joinCmdBox" class="codebox">Generating pairing token...</div>
-      <div class="modal-foot">
-        <button class="btn ghost" data-close>Close</button>
-        <button class="btn" id="copyJoinBtn">Copy Command</button>
-      </div>
+      <div class="sub">Run this command on an AI PC, laptop, or secondary node to join this Hub.</div>
+      <div id="joinCmdBox" class="codebox">Generating token...</div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Close</button><button class="btn" id="copyJoinBtn">Copy</button></div>
     </div>
   </div>
 
   <!-- New Folder Modal -->
   <div class="modal-backdrop" id="modalShare">
     <div class="modal">
-      <h2>New Shared Folder (TrueNAS SMB)</h2>
-      <div class="sub">Creates a live SMB share on your connected TrueNAS SCALE server.</div>
+      <h2>New Shared Folder</h2>
+      <div class="sub">Creates an SMB share (and optional ZFS dataset) on TrueNAS SCALE.</div>
       <div class="field"><label>Share Name</label><input id="shName" type="text" placeholder="media" /></div>
-      <div class="field"><label>ZFS Dataset Path</label><input id="shPath" type="text" placeholder="/mnt/tank/media" /></div>
-      <div class="field" style="display:flex;gap:16px;">
-        <label style="display:flex;align-items:center;gap:6px;"><input id="shGuest" type="checkbox" style="width:auto;" /> Public (Guest)</label>
-        <label style="display:flex;align-items:center;gap:6px;"><input id="shTM" type="checkbox" style="width:auto;" /> macOS Time Machine</label>
+      <div class="field"><label>Path</label><input id="shPath" type="text" placeholder="/mnt/tank/solar/data" /></div>
+      <div class="field" style="display:flex;gap:14px;flex-wrap:wrap;">
+        <label style="display:flex;align-items:center;gap:6px;"><input id="shCreateDs" type="checkbox" checked style="width:auto;" /> Create ZFS dataset</label>
+        <label style="display:flex;align-items:center;gap:6px;"><input id="shGuest" type="checkbox" style="width:auto;" /> Public</label>
+        <label style="display:flex;align-items:center;gap:6px;"><input id="shTM" type="checkbox" style="width:auto;" /> Time Machine</label>
       </div>
       <div id="shErr" style="color:var(--err);font-size:12px;display:none;"></div>
-      <div class="modal-foot">
-        <button class="btn ghost" data-close>Cancel</button>
-        <button class="btn" id="shSubmitBtn">Create Folder</button>
+      <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="shSubmitBtn">Create</button></div>
+    </div>
+  </div>
+
+  <!-- Deploy App / Game / Media Suite Modal -->
+  <div class="modal-backdrop" id="modalDeploy">
+    <div class="modal">
+      <h2 id="depTitle">Deploy to TrueNAS</h2>
+      <div class="sub" id="depSub">Deploys via TrueNAS SCALE Custom App Docker Compose API.</div>
+      <input type="hidden" id="depKind" /><input type="hidden" id="depId" />
+      <div class="field"><label>App / Server Name</label><input id="depName" type="text" /></div>
+      <div class="field"><label>Target Pool Mount</label><input id="depPool" type="text" value="/mnt/tank" /></div>
+      <div id="depGameFields" style="display:none;">
+        <div class="field"><label>RAM Allocation (GB)</label><input id="depRam" type="text" value="6" /></div>
+        <div class="field"><label>Port</label><input id="depPort" type="text" value="25565" /></div>
+        <div class="field"><label>Minecraft Loader (if Java)</label><select id="depLoader"><option value="FABRIC">Fabric</option><option value="PAPER">Paper</option><option value="NEOFORGE">NeoForge</option><option value="FORGE">Forge</option><option value="VANILLA">Vanilla</option></select></div>
       </div>
+      <div id="depErr" style="color:var(--err);font-size:12px;display:none;"></div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="depSubmitBtn">Deploy Now</button></div>
     </div>
   </div>
 
@@ -353,9 +406,9 @@
   <div class="modal-backdrop" id="modalMods">
     <div class="modal" style="max-width:620px;">
       <h2>Modrinth Mod Browser</h2>
-      <div class="sub">Search live compatible Minecraft mods by loader and game version.</div>
+      <div class="sub">Search live Minecraft mods by loader and version.</div>
       <div style="display:flex;gap:8px;margin-bottom:10px;">
-        <input id="modSearchInput" type="text" value="sodium" placeholder="Search mods..." style="flex:1;background:var(--input);border:1px solid var(--border-strong);color:var(--text);border-radius:7px;padding:7px 10px;" />
+        <input id="modSearchInput" type="text" value="sodium" style="flex:1;background:var(--input);border:1px solid var(--border-strong);color:var(--text);border-radius:7px;padding:7px 10px;" />
         <select id="modLoader" style="width:110px;background:var(--input);border:1px solid var(--border-strong);color:var(--text);border-radius:7px;padding:7px;"><option value="fabric">Fabric</option><option value="neoforge">NeoForge</option><option value="forge">Forge</option><option value="paper">Paper</option></select>
         <button class="btn" id="modGoBtn">Search</button>
       </div>
@@ -364,17 +417,79 @@
     </div>
   </div>
 
-  <!-- Custom VM / ISO Modal -->
+  <!-- Create VM Modal -->
   <div class="modal-backdrop" id="modalVM">
     <div class="modal">
       <h2>Create Virtual Machine</h2>
-      <div class="sub">Select a template or paste any OS ISO URL to auto-detect UEFI, TPM 2.0, and resource presets.</div>
-      <div class="field"><label>ISO URL or Filename</label><input id="vmIsoInput" type="text" placeholder="https://download.bazzite.gg/bazzite-stable-amd64.iso" /></div>
+      <div class="sub">Deploys an Incus instance on TrueNAS SCALE 25.04+ or inspects a custom ISO.</div>
+      <div class="field"><label>VM Name</label><input id="vmNameInput" type="text" placeholder="cachyos-dev" /></div>
+      <div class="field"><label>Image / Custom ISO URL</label><input id="vmIsoInput" type="text" placeholder="ubuntu/24.04 or https://.../bazzite.iso" /></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="field"><label>vCPUs</label><input id="vmCpuInput" type="text" value="4" /></div>
+        <div class="field"><label>RAM (GB)</label><input id="vmRamInput" type="text" value="8" /></div>
+      </div>
       <div id="vmDetectOut" class="codebox" style="display:none;"></div>
+      <div id="vmErr" style="color:var(--err);font-size:12px;display:none;"></div>
       <div class="modal-foot">
         <button class="btn ghost" data-close>Close</button>
-        <button class="btn" id="vmDetectBtn">Inspect ISO</button>
+        <button class="btn ghost" id="vmDetectBtn">Inspect ISO</button>
+        <button class="btn" id="vmCreateBtn">Create on TrueNAS</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Add AI Share Folder Modal -->
+  <div class="modal-backdrop" id="modalAIShare">
+    <div class="modal">
+      <h2>Index Folder in Local AI Search</h2>
+      <div class="sub">Indexes documents, notes, and media metadata locally (zero cloud uploads).</div>
+      <div class="field"><label>Share Label</label><input id="aiShareId" type="text" placeholder="docs" /></div>
+      <div class="field"><label>Absolute Folder Path</label><input id="aiSharePath" type="text" placeholder="C:\solar-os\docs" /></div>
+      <div id="aiShareErr" style="color:var(--err);font-size:12px;display:none;"></div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="aiShareSubmit">Add &amp; Index Now</button></div>
+    </div>
+  </div>
+
+  <!-- Connect Cloudflare Tunnel Modal -->
+  <div class="modal-backdrop" id="modalCF">
+    <div class="modal">
+      <h2>Connect Cloudflare Tunnel</h2>
+      <div class="sub">Creates a managed Cloudflare Tunnel and configures automatic DNS CNAME routing.</div>
+      <div class="field"><label>Cloudflare Account ID</label><input id="cfAcc" type="text" /></div>
+      <div class="field"><label>Cloudflare Zone ID</label><input id="cfZone" type="text" /></div>
+      <div class="field"><label>Domain</label><input id="cfDomain" type="text" placeholder="yourdomain.com" /></div>
+      <div class="field"><label>Scoped API Token (Tunnel:Edit, DNS:Edit)</label><input id="cfToken" type="password" /></div>
+      <div id="cfErr" style="color:var(--err);font-size:12px;display:none;"></div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="cfSubmitBtn">Create Tunnel</button></div>
+    </div>
+  </div>
+
+  <!-- Add Ingress Route Modal -->
+  <div class="modal-backdrop" id="modalRoute">
+    <div class="modal">
+      <h2>Expose App on Domain</h2>
+      <div class="sub">Admin &amp; *arr apps require PIN, Passkey, or Cloudflare Access auth.</div>
+      <div class="field"><label>App Name</label><input id="rtApp" type="text" placeholder="immich" /></div>
+      <div class="field"><label>Subdomain</label><input id="rtSub" type="text" placeholder="photos" /></div>
+      <div class="field"><label>Internal Service URL</label><input id="rtTarget" type="text" placeholder="http://192.168.1.50:2283" /></div>
+      <div class="field"><label>Auth Protection</label><select id="rtAuth"><option value="pin">6-Digit PIN Gate</option><option value="passkey">Pocket ID Passkey</option><option value="cloudflare-access">Cloudflare Access OTP</option><option value="none">None (Public Media/App)</option></select></div>
+      <div id="rtErr" style="color:var(--err);font-size:12px;display:none;"></div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="rtSubmitBtn">Publish Route</button></div>
+    </div>
+  </div>
+
+  <!-- Pair Buddy Modal -->
+  <div class="modal-backdrop" id="modalBuddy">
+    <div class="modal">
+      <h2>Pair Buddy Backup Peer</h2>
+      <div class="sub">Registers a trusted friend/family node for AES-256 encrypted offsite backups.</div>
+      <div class="field"><label>Peer Name</label><input id="bdName" type="text" placeholder="Dad PowerEdge" /></div>
+      <div class="field"><label>WireGuard / Tailscale Endpoint</label><input id="bdEnd" type="text" placeholder="100.64.0.12" /></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="field"><label>Quota Given (GB)</label><input id="bdGive" type="text" value="2000" /></div>
+        <div class="field"><label>Bandwidth Mode</label><select id="bdBw"><option value="smart">Smart (Throttle while gaming)</option><option value="full">Full Speed</option><option value="custom">Custom Mbps</option></select></div>
+      </div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="bdSubmitBtn">Save Peer</button></div>
     </div>
   </div>
 
@@ -382,12 +497,9 @@
   <div class="modal-backdrop" id="modalSeed">
     <div class="modal">
       <h2>Export Encrypted Solar Seed</h2>
-      <div class="sub">Encrypts your cluster configuration with Argon2id + AES-256-GCM.</div>
+      <div class="sub">Downloads <code>solar-seed.enc</code> (Argon2id + AES-256-GCM) and prints your Emergency Recovery Kit.</div>
       <div class="field"><label>Recovery Passphrase</label><input id="seedPassInput" type="password" placeholder="Choose a strong passphrase" /></div>
-      <div class="modal-foot">
-        <button class="btn ghost" data-close>Cancel</button>
-        <button class="btn" id="seedExportBtn">Encrypt &amp; Generate Kit</button>
-      </div>
+      <div class="modal-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="seedExportBtn">Encrypt &amp; Download</button></div>
     </div>
   </div>
 
@@ -395,13 +507,15 @@
   <div class="modal-backdrop" id="modalCompose">
     <div class="modal" style="max-width:560px;">
       <h2>Import Docker Compose</h2>
-      <div class="sub">Relative paths are automatically bound to a dedicated ZFS dataset for snapshot rollbacks.</div>
+      <div class="sub">Normalizes relative mounts into ZFS appdata and optionally deploys directly to TrueNAS SCALE.</div>
       <div class="field"><label>Stack ID</label><input id="cmpId" type="text" placeholder="my-app" /></div>
+      <div class="field"><label>Target Pool Mount</label><input id="cmpPool" type="text" value="/mnt/tank" /></div>
       <div class="field"><label>docker-compose.yml</label><textarea id="cmpYaml" rows="6" placeholder="services:&#10;  app:&#10;    image: nginx:alpine&#10;    volumes:&#10;      - ./data:/data"></textarea></div>
       <div id="cmpOut" class="codebox" style="display:none;"></div>
       <div class="modal-foot">
         <button class="btn ghost" data-close>Close</button>
-        <button class="btn" id="cmpWrapBtn">Validate &amp; Normalize</button>
+        <button class="btn ghost" id="cmpWrapBtn">Validate</button>
+        <button class="btn" id="cmpDeployBtn">Deploy to TrueNAS</button>
       </div>
     </div>
   </div>
