@@ -1,144 +1,203 @@
-# 03 — Full Media Stack, Custom Jellyfin UI, Docker Architecture, Mods, Domains & Any-OS VMs
+# 03 — App Catalog, Auto-Wiring, Custom Media UI, Anywhere Relay, Game Mods, Any-VM & Buddy Backup (Technical Spec)
 
-This document covers every user-facing system that turns the entire **TechHut 5-part walkthrough** (ZFS/Samba + full *arr/Jellyfin/VPN media stack + backups + wildcard SSL domains) plus moddable game servers and any-OS VMs into an effortless 1-click experience.
-
----
-
-## 1. Docker Under the Hood vs. Bare-Metal ("Freeballing")
-
-**Locked-In Architecture Decision: Managed Docker (Compose) for All Apps + Incus (KVM) for VMs + Pure Debian for Core Plumbing.**
-
-Why we use Docker invisibly under the hood instead of installing apps bare-metal:
-1. **Bulletproof Per-App VPN Kill-Switch (`Gluetun`):** In Docker, `network_mode: "service:gluetun"` traps *only* qBittorrent inside your WireGuard tunnel while Jellyfin, game servers, and your dashboard run at full LAN speed. Doing that bare-metal with Linux routing tables breaks constantly.
-2. **Zero Runtime & Dependency Hell:** Radarr/Sonarr/Lidarr (.NET), Bazarr (Python), Jellyfin (custom FFmpeg), Immich (Postgres + pgvector + Redis + ML), and Minecraft (Java 8/17/21) never fight over system packages or break on `apt upgrade`.
-3. **Instant Reformat Recovery (`Solar Seed`):** Every app is a declarative spec + a ZFS dataset (`appdata/<app>`), so wiping and rebuilding takes minutes instead of hours.
-4. **Zero User YAML Needed:** Users never touch `docker-compose.yml` or Portainer—SolarOS generates, wires, updates, and rolls back containers automatically.
+This document contains the exact schemas, API wiring sequences, and algorithms required to implement every user-facing feature in SolarOS.
 
 ---
 
-## 2. Our Own Clean Media Frontend (Over Jellyfin Core) & Full Auto-Wired `*arr` Stack
+## 1. Docker Architecture & 3-Tier Scalable Catalog
 
-### Making Our Own Better Jellyfin (Without the 5-Year Trap)
-Rewriting FFmpeg transcoding, hardware VA-API/NVENC pipelines, subtitle burn-in, and TV client protocols from scratch takes years. Instead:
-1. **Under the Hood (Zero-Config):** SolarOS automatically deploys and tunes **Jellyfin Core**—auto-detecting Intel QuickSync / NVIDIA / AMD hardware transcoding (or delegating to your **AI PC** node), mounting `/mnt/solar/data/media`, and syncing your SolarOS accounts.
-2. **What WE Build From Scratch (Our Custom Media UI):** Our own fast, sleek Netflix / Apple TV-grade web & PWA frontend talking straight to Jellyfin's open REST API—clean hero banners, Continue Watching, fast search, Skip Intro/Credits, and zero clunky Jellyfin settings menus. *(Plus every TV/phone app like Swiftfin/Infuse stays 100% compatible automatically!)*
+**Hard Rule:** Managed Docker (Compose v2) runs all apps, media stacks, and game servers; Incus (KVM) runs full OS VMs; pure Debian runs ZFS, Samba/NFS, Caddy, and `solar-hub`/`solar-agent`.
 
-### Full Auto-Wired Media Stack (Zero Copy-Pasting API Keys!)
-Following your exact setup, toggling **"Full Media Suite"** during first-boot setup deploys and **automatically cross-wires via each app's API** so **all the user ever has to do is connect their own WireGuard VPN `.conf` and add their own indexers in Prowlarr** *(SolarOS ships zero preloaded indexers or media links—strictly clean open-source tooling)*:
-- **Core Media, Frontend & Discovery:** **Jellyfin Core** *(zero-config + auto HW transcoding)*, **Fladder** *(instant clean client on Day 1 while we build our own custom Media UI over Jellyfin's REST API)*, **Seerr** *(unified request portal)*, **Messer Swipe (Swiparr)** *(Tinder-style group movie picker for your Jellyfin library)*, **Wizarr** *(1-link family invites)*, **Jellystat** *(watch stats)*.
-- **Full `*arr` & Quality Automation:** **Prowlarr**, **Radarr**, **Sonarr**, **Lidarr**, **Bazarr** *(subtitles)*, **Profilarr / Recyclarr** *(auto TRaSH quality profiles)*, **Maintainerr** *(auto cleanup rules)*, optional **Audiobookshelf**.
-- **Downloads & VPN Safety:** **qBittorrent** + **`qui`** *(clean Go/React modern webUI)* + **Gluetun WireGuard VPN** *(strict kill-switch + live IP-leak verification)* + **Byparr / FlareSolverr** + **Unpackerr**.
-- **YouTube & Podcast Archiving:** **Pinchflat** *(watches YouTube channels/playlists via `yt-dlp` with SponsorBlock, auto-feeds straight into Jellyfin OR exposes any YouTube channel as a private podcast RSS feed)*, **MeTube** *(quick 1-link video/audio downloads)*, optional **Tube Archivist** & **Audiobookshelf** *(native podcast & audiobook server)*.
-- **Physical Disc Ripping & Metadata Hygiene:** **Automatic Ripping Machine (ARM)** *(insert a DVD/Blu-ray/CD → auto-rips directly into your library)* + **Rip Cleaner** *(scrubs stray group/Amazon tags & dirty container metadata with a 1-click approval queue)*.
+### Tier 2 Declarative App Blueprint Schema (`catalog/apps/<id>/manifest.yaml`)
+Adding any new app (out of 150+ community apps) requires one clean YAML file:
 
----
-
-## 3. First-Boot Quick-Setup Stacks & 3-Tier Scalable Catalog
-
-### How We Scale to 150+ Apps Without Burning Out
-1. **Tier 1 — First-Boot Quick-Setup Stacks (~15–20 Core Apps):** Hand-tuned, API cross-wired, toggleable right inside the First-Boot Web Wizard so a freshly formatted machine is ready in minutes.
-2. **Tier 2 — 30-Line Community YAML Catalog (`catalog/apps/*.yaml`):** Clean declarative blueprints (inspired by HexOS/CasaOS/Pelican) so adding any app or game server takes 5 minutes and scales effortlessly via GitHub PRs.
-3. **Tier 3 — "Import Any Docker Compose":** Paste any `docker-compose.yml` right in the UI and SolarOS automatically wraps it with ZFS appdata snapshots, storage paths, and 1-click domain routing.
-
-### First-Boot Quick-Setup Bundles (Toggle On When You First Open SolarOS)
-| Quick-Setup Stack | Included Apps | Auto-Wired by SolarOS |
-| :--- | :--- | :--- |
-| **1. Full Media Stack** | **Jellyfin Core + Custom UI / Fladder**, **Seerr**, **Prowlarr / Radarr / Sonarr / Lidarr / Bazarr**, **Profilarr**, **qBittorrent + `qui` + Gluetun**, **ARM**, **Messer Swipe** | Unified `/data` hardlink tree, auto GPU transcoding, zero manual API-key pasting, VPN kill-switch leak check. |
-| **2. Photos, Files & Life** | **Immich**, **Karakeep (Hoarder)** *(AI bookmarks/screenshots)*, **Paperless-ngx**, **Syncthing**, **Homebox** *(home inventory)*, **PairDrop**, **ConvertX**, **Mealie**, **Actual Budget**, **LubeLogger** | Shared ZFS datasets w/ nightly snapshots, Immich remote ML routed to your **AI PC**, chunked uploads for Cloudflare compatibility, direct hook into SolarOS AI Search. |
-| **3. Gaming & Streaming** | **Moddable Game Servers** *(Pelican/Calagopus-style templates + Modrinth/CurseForge)*, **RomM** *(retro game library & emulator)*, **Wolf (Games on Whales)** *(headless Docker GPU game streaming from your AI PC to any TV/phone/laptop via Moonlight!)* | Auto-routes **Wolf** & heavy modded servers to your AI PC GPU node, ZFS world snapshots before every mod update. |
-| **4. Security, SSO & Server Health** | **Pocket ID** *(Passkey-only FaceID/Windows Hello SSO across your apps!)*, **Vaultwarden**, **AdGuard Home**, **Beszel** *(lightweight multi-node cluster telemetry)*, **Scrutiny** *(drive SMART health)*, **PeaNUT** *(UPS battery safe-shutdown)*, **Uptime Kuma**, **Dozzle** | Auto-HTTPS certs, single-passkey login, local Split-DNS, PowerEdge drive & UPS safety alerts out of the box. |
-| **5. Local AI Hub (AI PC Node)** | **SolarOS Hybrid AI Search**, **Ollama + Open WebUI**, **Frigate** *(optional AI camera NVR)*, **n8n** *(workflow automation)* | Auto-placed on your AI PC GPU node, accessible cleanly across the cluster and at `ai.yourdomain.com`. |
-
-### Built-In Guided VPN Wizard (With Honest Recommendations)
-SolarOS shows a clear, honest **WireGuard VPN Setup Card** during Media Suite setup:
-- **Proton VPN** *(WireGuard + NAT-PMP Port Forwarding + strong privacy audit)*
-- **AirVPN** *(WireGuard + static Port Forwarding — great for seeding/download speeds)*
-- **Mullvad** *(Gold-standard privacy & speed — note: no port forwarding)*
-- **Bring Any Custom WireGuard `.conf`**
-- Drag-and-drop your `.conf` → SolarOS configures **Gluetun**, binds qBittorrent exclusively to it, and runs an automatic **IP-leak verification test**.
-
-### Self-Adapting Updates (Zero Broken Upgrades)
-```mermaid
-flowchart LR
-    Manifest["Versioned Git Stack Manifests"] --> Snap["1. Instant ZFS Snapshot of appdata/<app>"]
-    Snap --> Migrate["2. Schema Migration Hook (adapts changed env/config keys)"]
-    Migrate --> Pull["3. Pull Verified Pinned Image & Restart"]
-    Pull --> Check["4. Automated Healthcheck (60s HTTP/API verify)"]
-    Check -->|Pass| Live["Updated Safely"]
-    Check -->|Fail| Revert["5. Auto-Rollback Image + Restore ZFS Snapshot + Notify User"]
+```yaml
+schema_version: 1
+id: "immich"
+name: "Immich"
+category: "photos"            # media | photos | productivity | files | monitoring | finance | games | networking | ai | security
+tier: 2                       # 1 = First-Boot Stack, 2 = Catalog App
+description: "Self-hosted photo and video backup with local ML search."
+preferred_node_role: "storage-hub"
+ml_offload_role: "ai-compute" # Optional: auto-route heavy ML/GPU containers to AI PC node
+expose_public_default: false  # Security invariant: admin/*arr apps ALWAYS false
+default_subdomain: "photos"
+healthcheck:
+  url: "http://127.0.0.1:2283/api/server/ping"
+  timeout_seconds: 60
+storage:
+  datasets:
+    - name: "appdata/immich"
+      snapshot_on_update: true
+    - name: "photos"
+      mount: "/usr/src/app/upload"
+gpu_passthrough: "auto"       # none | auto (/dev/dri or nvidia runtime)
+cloudflare_tunnel_overrides:
+  chunked_upload_mb: 95       # Prevents 100 MB Cloudflare free-tier upload failures
+migrations:
+  - from_version: "1.x"
+    to_version: "2.x"
+    script: "migrations/v1_to_v2.sh"
 ```
 
+### Tier 3 "Import Any Docker Compose" Wrapper
+When a user pastes any raw `docker-compose.yml`:
+1. SolarOS parses services/volumes/ports via Go YAML parser.
+2. Rewrites relative bind mounts to `/mnt/solar/appdata/<custom-id>/...` (inside a dedicated ZFS dataset so snapshots & rollbacks still work!).
+3. Registers the custom stack in `installed_stacks` so it appears in the Command Deck with 1-click **Solar Anywhere** domain toggling and **Uptime Kuma** health monitoring.
+
+### First-Boot Quick-Setup Bundles (Tier 1)
+1. **Full Media Stack:** `jellyfin`, `fladder` (+ custom `web/media-ui`), `seerr`, `prowlarr`, `radarr`, `sonarr`, `lidarr`, `bazarr`, `profilarr`, `qbittorrent` + `qui` + `gluetun` (WireGuard kill-switch), `byparr`, `unpackerr`, `pinchflat` (YouTube/Podcast archiver w/ SponsorBlock), `arm` (Automatic Ripping Machine), `swiparr` (Messer Swipe), `wizarr`, `jellystat`, `maintainerr`.
+2. **Photos, Files & Everyday Life:** `immich`, `karakeep` (Hoarder), `paperless-ngx`, `syncthing`, `homebox`, `pairdrop`, `convertx`, `mealie`, `actual-budget`, `lubelogger`, `warracker`, `filebrowser`.
+3. **Gaming & Streaming:** Moddable Game Servers (20+ templates), `romm`, `wolf` (Games on Whales GPU streaming on AI PC).
+4. **Security, SSO & Server Health:** `pocket-id` (Passkey SSO), `vaultwarden`, `adguard-home`, `beszel`, `scrutiny`, `peanut`, `uptime-kuma`, `dozzle`, `openspeedtest`.
+5. **Local AI Hub (AI PC Node):** SolarOS Hybrid AI Search + `ollama` + `open-webui` + optional `frigate` + `n8n`.
+
 ---
 
-## 4. Game Servers + 1-Click Mod Manager
+## 2. Automatic Media Stack API Cross-Wirer (`internal/apps/autowire.go`)
 
-Built on declarative **Pelican / Calagopus-style YAML blueprints** so every major multiplayer game deploys in a few clicks and scales effortlessly to dozens of titles:
-- **Full Target Game Lineup:** **Minecraft** (Java — Vanilla/Paper/Purpur/Fabric/Forge/NeoForge + Bedrock), **Satisfactory**, **Rust**, **Palworld**, **Valheim**, **Sons of the Forest**, **Enshrouded**, **Project Zomboid**, **Hytale**, **Counter-Strike 2**, **Call of Duty 4 (CoD4x)**, **Left 4 Dead 2**, **7 Days to Die**, **ARK: Survival Evolved**, **Terraria** & **`tModLoader`**, **Factorio**, **V Rising**, **Stardew Valley**, **Subnautica (Nitrox)**, and **RomM** *(retro emulation library)*.
-- **Built-In 1-Click Mod & Modpack Browser:** Direct **Modrinth**, **CurseForge**, and **Steam Workshop** search right inside SolarOS—auto-matches exact game version & loader, pulls dependencies, and takes an instant **ZFS world snapshot before restarting** so a bad mod rolls back in 1 click.
-- **1-Click Shareable Game Links & Cluster Placement:** Flip remote access ON → get a clean join address (`mc.yourdomain.com`, `palworld.yourdomain.com`) with masked home IP & DDoS shielding, and choose whether to run 24/7 on your **PowerEdge** or burst heavy modpacks onto your **AI PC**.
+> **Goal:** After deploying `media-suite`, **zero manual API key copy-pasting or folder configuration**. The user ONLY drops in their own WireGuard `.conf` and adds their own indexers in Prowlarr. *(SolarOS ships zero preloaded indexers or copyrighted links.)*
 
----
+### Exact Auto-Wiring State Machine (Executed After `docker compose up -d`)
+```text
+Step 1: Wait for healthy startup & extract generated API keys
+  - Poll up to 90s for `/mnt/solar/appdata/{prowlarr,radarr,sonarr,lidarr}/config.xml`
+  - Parse `<ApiKey>...</ApiKey>` from each XML file.
+  - Extract Bazarr API key from `/mnt/solar/appdata/bazarr/config/config.yaml` (`auth.apikey`).
 
-## 5. "Solar Anywhere" — Free/Self-Hosted Remote Access & 1-Click Domains
+Step 2: Configure qBittorrent & Verify Gluetun Kill-Switch
+  - Verify Gluetun public IP != Host WAN IP (`GET http://gluetun:8000/v1/publicip/ip`).
+  - Configure qBittorrent (`/config/qBittorrent/qBittorrent.conf` + WebUI API `/api/v2/app/setPreferences`):
+      * save_path = "/data/downloads/complete"
+      * temp_path = "/data/downloads/incomplete"
+      * temp_path_enabled = true
+      * bypass_auth_subnet_whitelist = "172.16.0.0/12,10.0.0.0/8" (Docker internal subnet)
+      * create categories: movies, tv, music
+  - Register qBittorrent instance (`http://gluetun:8080`) in `qui` automatically.
 
-Delivers **100% of HexOS Anywhere's security and simplicity**—with **zero artificial 25–100 Mbps speed paywalls** and **zero annual license fees**—using two clean built-in modes:
+Step 3: Configure Radarr, Sonarr & Lidarr (via `/api/v3/...` with `X-Api-Key`)
+  - POST `/api/v3/rootfolder` -> `/data/media/movies` (Radarr), `/data/media/tv` (Sonarr), `/data/media/music` (Lidarr)
+  - PUT `/api/v3/config/mediamanagement` -> `copyUsingHardlinks: true`
+  - POST `/api/v3/downloadclient` -> implementation: `QBittorrent`, host: `gluetun`, port: `8080`, category: respective media type
 
-| Feature | HexOS Anywhere *(Paid)* | SolarOS Mode A: **1-Click Cloudflare Tunnel** *(100% Free)* | SolarOS Mode B: **Self-Hosted Solar Relay (Pangolin + WireGuard)** *(~\$0–\$4/mo VPS)* |
-| :--- | :---: | :---: | :---: |
-| **Zero Router Port Forwarding & Hidden Home IP** | Yes | Yes | Yes |
-| **Friends / Family Need Zero VPN Client** | Yes | Yes | Yes |
-| **6-Digit PIN / Password / Passkey Gate by Default** | Yes | Yes *(Cloudflare Access / Pocket ID)* | Yes *(Built-in PIN + Pocket ID Passkey + CrowdSec brute-force ban)* |
-| **Country / GeoIP Blocking at the Edge** | Yes | Yes *(Auto Cloudflare WAF rule)* | Yes *(Relay-edge GeoIP drop before reaching home!)* |
-| **Smart TV / Console Device Approval Queue** | Yes | Supported via session/device allowlist | **Yes — Native "Approve Device" popup for Smart TVs & media boxes!** |
-| **Game Server TCP/UDP Links (`mc.yourdomain.com`)** | Yes | Paired w/ DDNS or Playit.gg | **Yes — Native masked-IP TCP & UDP forwarding + DDoS shield!** |
-| **Speed Limit** | Capped at 25–100 Mbps | High (chunked Immich uploads auto-set; Split-DNS at home) | **Uncapped (1 Gbps+ / full ISP upload!)** |
+Step 4: Wire Prowlarr -> Radarr, Sonarr, Lidarr & Byparr (via `/api/v1/...`)
+  - POST `/api/v1/applications` for Radarr (`http://radarr:7878`), Sonarr (`http://sonarr:8989`), Lidarr (`http://lidarr:8686`) with extracted API keys & syncLevel `fullSync`
+  - POST `/api/v1/indexerProxy` -> FlareSolverr-compatible proxy pointing to `http://byparr:8191`
 
-```mermaid
-sequenceDiagram
-    participant User as User (SolarOS UI)
-    participant Hub as solar-hub Daemon
-    participant Edge as Cloudflare API / Self-Hosted Pangolin Relay
-    participant Tunnel as Managed WireGuard / cloudflared Tunnel
+Step 5: Wire Bazarr -> Radarr & Sonarr
+  - Update Bazarr settings (`use_radarr: true`, `radarr.ip: radarr`, `radarr.apikey`, `use_sonarr: true`, `sonarr.ip: sonarr`, `sonarr.apikey`) + restart Bazarr.
 
-    User->>Hub: Connects Cloudflare Token (Free) OR 1-Click Deploys Relay VPS
-    Hub->>Edge: Creates Encrypted Outbound Tunnel (Zero Ports Opened at Home)
-    User->>Hub: Flips "Anywhere" ON for Immich / Media / Minecraft
-    Hub->>Edge: Pushes App Route + Auto-Creates DNS CNAME + Enables PIN & Country Filter
-    Edge-->>User: Live at https://photos.yourdomain.com & mc.yourdomain.com (<10s!)
+Step 6: Headless Jellyfin Initialization & Hardware Transcoding
+  - Complete `/Startup/Configuration`, `/Startup/User` (matching SolarOS admin user), and `/Startup/Complete` via Jellyfin API (`http://jellyfin:8096`).
+  - POST `/Library/VirtualFolders` for Movies (`/data/media/movies`), TV Shows (`/data/media/tv`), Music (`/data/media/music`), YouTube (`/data/media/youtube`).
+  - Auto-detect `/dev/dri/renderD128` (Intel QSV / AMD VA-API) or NVIDIA NVENC and set `/System/Configuration/encoding` automatically.
+
+Step 7: Wire Seerr -> Jellyfin, Radarr & Sonarr
+  - Initialize Seerr via `/api/v1/settings/jellyfin`, `/api/v1/settings/radarr`, `/api/v1/settings/sonarr`.
 ```
 
-### Smart Built-In Protections
-1. **Secure by Default (PIN / Passkey + Brute-Force Protection):** Every app exposed remotely requires a **6-digit PIN, password, or Pocket ID Passkey** out of the box, with automatic IP banning on repeated failed attempts; admin/`*arr`/qBittorrent apps default to **LAN / Tailscale-Only**.
-2. **Smart TV / Console Device Approval:** When a headless device (Apple TV, Roku, Xbox, Smart TV Jellyfin client) tries to connect, SolarOS shows an instant **"Device Waiting for Approval"** notification in your dashboard—approve or block in 1 tap.
-3. **Local Split-DNS & Immich Upload Fix:** At home, `*.yourdomain.com` resolves directly over gigabit LAN (bypassing external relays completely!). Remotely, Immich automatically uses `<95 MB` chunked uploads on Cloudflare Tunnels so large 4K phone videos never fail.
-4. **Cross-Node Cluster Routing:** Apps running on your **AI PC** (Ollama/Open WebUI, Wolf, game servers) route seamlessly through your **PowerEdge Hub** tunnel automatically.
+### Honest Guided VPN Wizard
+- Displays an unbiased WireGuard feature table: **Proton VPN** *(WireGuard + NAT-PMP port forwarding)*, **AirVPN** *(WireGuard + static port forwarding)*, **Mullvad** *(WireGuard, no port forwarding)*, or **Custom WireGuard `.conf`**.
+- User uploads `wg0.conf` → saved `0600` to `/mnt/solar/appdata/gluetun/wg0.conf` → `solar-hub` restarts `gluetun` and displays a live green badge (*"Kill-Switch Verified: External IP hidden"*).
 
 ---
 
-## 6. "Install Any VM You Want" Engine (Powered by Incus KVM)
+## 3. Custom Media UI (`web/media-ui/`) & Rip Cleaner (`internal/ripcleaner/`)
 
-Two-tier VM system so users get **both** HexOS-style 1-click automation and total freedom:
+### Custom Media UI (Over Stock Jellyfin REST API)
+- **Day-1 Instant Option:** Ship `fladder` immediately in Phase 0/1.
+- **Native Solar Media UI (Phase 2):** Built in SvelteKit (`web/media-ui/`) talking directly to Jellyfin's open REST API (zero custom transcoder required):
+  - Auth: `POST /Users/AuthenticateByName` (or auto-SSO via Pocket ID / SolarOS session)
+  - Home Screen: Full-bleed hero backdrop (`/Items?SortBy=Random&IncludeItemTypes=Movie,Series`), Continue Watching (`/Users/{id}/Items/Resume`), Next Up (`/Shows/NextUp`), Recently Added (`/Users/{id}/Items/Latest`)
+  - Playback: Direct Play detection + HLS adaptive stream (`/Videos/{id}/master.m3u8`) via `hls.js`, audio/subtitle track selector, Skip Intro/Credits button, progress reporting (`/Sessions/Playing/Progress`).
 
-1. **Tier 1 — Curated 1-Click Catalog (Zero-Touch Auto-Install):**
-   - Pre-wired automated profiles for **Bazzite, CachyOS, Fedora, Linux Mint, Ubuntu, Debian, Arch, Home Assistant OS, and Windows 11** (unattended `cloud-init`/Kickstart/Preseed/`autounattend.xml` + VirtIO drivers slipstreamed + automated post-install guest tools).
-2. **Tier 2 — Bring ANY OS / ISO You Want:**
-   - **Paste any `.iso` URL**, **upload any `.iso` file**, or **search the live Incus Community Image Server** (hundreds of ready-to-boot Linux distros!).
-   - Smart OS auto-detection configures UEFI/Secure Boot, TPM 2.0 (for Windows 11), VirtIO storage/network, and opens the live **in-browser console** (SPICE/noVNC/RDP).
-- **1-Click Smart GPU & PCIe Passthrough *(Eliminating Proxmox's PCIe Nightmare)*:**
-  - **Zero GRUB / `vfio-pci` File Editing:** SolarOS automatically configures `iommu=pt` and `vfio-pci` modules during install (and shows exact plain-English BIOS instructions if VT-d / AMD-Vi isn't enabled yet).
-  - **Human-Readable Hardware Cards (No Cryptic `0000:01:00.0` Hex Codes):** Automatically bundles each GPU with its companion HDMI/USB-C audio sub-functions (*"NVIDIA RTX 4070 + HDMI Audio — Isolated & Ready ✅"*) and enforces strict 4-point safety checks (IOMMU enabled, separate host GPU kept, isolated IOMMU group—never disconnects your storage HBA or NIC!).
-  - **Dynamic 2-Mode GPU Switching (Shared ↔ Dedicated VM):**
-    - *Shared Mode (Default):* GPU powers Jellyfin transcoding, Immich ML, Ollama, and Wolf game streaming simultaneously.
-    - *Dedicated VM Mode (1-Click):* Assigning a GPU to a **Bazzite** or **Windows** VM automatically pauses conflicting containers, dynamically unbinds the host driver, binds the entire GPU group to `vfio-pci` (no reboot needed on compatible GPUs!), applies NVIDIA anti-Error-43 & AMD reset-bug workarounds automatically—and can **auto-reclaim the GPU back to the host for Ollama/Jellyfin the moment the VM shuts down!**
-  - **Full USB Controller Passthrough:** 1-click toggle to attach a whole USB controller directly to a VM so a physical monitor, keyboard, and mouse plugged into the server work natively (or stream remotely via **Sunshine + Moonlight**).
+### Deterministic Local DVD/Blu-ray Rip Cleaner (`internal/ripcleaner/`)
+Watches `/mnt/solar/data/media/rips-inbox/` (works standalone or fed by **Automatic Ripping Machine**):
+1. Runs `ffprobe -v quiet -print_format json -show_format -show_streams <file>` to extract true resolution (`1080p`/`2160p`), HDR, codec, audio channels, and duration.
+2. Strips polluted tokens via deterministic sanitizer (release-group suffixes, store/Amazon/WEB-DL tags, stray bracket junk) and optionally scrubs dirty embedded tags (`title`, `comment`, `encoder`) with `mkvpropedit --edit info --delete title` while preserving chapters & subtitles.
+3. Queries TMDB/TVDB by cleaned title + year + runtime similarity:
+   - Confidence `>= 0.95` → moves cleanly to `/data/media/movies/Title (Year)/Title (Year) [1080p].mkv` and triggers Jellyfin `/Library/Refresh`.
+   - Confidence `< 0.95` → holds in a **1-Click Before → After Approval Card** in Command Deck so personal rips are never misnamed silently.
 
 ---
 
-## 7. Encrypted Buddy Backup & Granular Restore *(Folder OR Whole Server)*
+## 4. "Solar Anywhere" — 1-Click Cloudflare Tunnels & Self-Hosted Pangolin Relay (`internal/ingress/`)
 
-Inspired directly by HexOS Buddy Backup—100% free, zero-knowledge, and built for real-world disaster recovery:
-- **Zero-Knowledge Encrypted by Default:** Every backup folder is **client-side AES-256 encrypted** (ZFS raw encrypted send/receive or Restic) *before* leaving your machine. Your buddy hosts your encrypted vault (and you host theirs with mutual storage quotas), and neither person can ever read the other's data.
-- **Zero-Port-Forwarding Mesh:** Connects peer-to-peer over an outbound encrypted **WireGuard / Tailscale / NetBird** tunnel (`solar0`)—works behind any router or CGNAT.
-- **Smart Bandwidth Controls:** Choose **Full Speed**, **Smart Mode** (throttles automatically when you're gaming or streaming), or a **Custom Mbps cap**, plus flexible nightly/weekly retention schedules.
-- **Non-Destructive Single-Folder Restore:** Restoring a folder from any point in time **always restores it as a brand-new timestamped folder** (e.g., `Photos (Restored 2026-12-30)`)—it *never* silently overwrites your live data!
-- **Whole-Server Disaster Recovery + Emergency Recovery Kit:** SolarOS generates a printable/downloadable **Emergency Recovery Kit** (encryption recovery key + latest **Solar Seed**). If your whole server dies, boot SolarOS on new hardware, link to your buddy's server, enter your key, and restore **every folder, app, game world, and setting automatically**.
+Two built-in zero-port-forward remote access modes (zero artificial 25–100 Mbps speed paywalls):
+
+### Mode A — 1-Click Cloudflare Tunnel (100% Free, Zero VPS)
+Using the official Cloudflare v4 REST API (`https://api.cloudflare.com/client/v4`):
+1. User pastes a scoped Cloudflare API Token (`Zone:Read`, `DNS:Edit`, `Cloudflare Tunnel:Edit`, optional `Access:Edit` & `Firewall:Edit`).
+2. `solar-hub` calls:
+   - `POST /accounts/{account_id}/cfd_tunnel` → creates `solaros-<cluster>` remotely-managed tunnel and fetches its token (`GET .../token`).
+   - Launches managed `cloudflare/cloudflared:latest` container on the Hub.
+3. On each per-app **"Expose on Domain"** toggle:
+   - `PUT /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations` → updates ingress rule (`photos.yourdomain.com → http://<target-node-ip>:<port>`).
+   - `POST /zones/{zone_id}/dns_records` → creates proxied `CNAME` (`photos → <tunnel_id>.cfargotunnel.com`).
+   - Optional 1-click **Country GeoIP WAF Rule** + **Cloudflare Access PIN/Email OTP Policy**.
+4. **Automatic Gotcha Protections:**
+   - Local **AdGuard Home Split-DNS** rewrites `*.yourdomain.com → <hub-lan-ip>` when home (full gigabit LAN speed, bypasses Cloudflare!).
+   - **Immich** auto-configures `<95 MB` chunked uploads to avoid Cloudflare's 100 MB request cap.
+
+### Mode B — Self-Hosted "Solar Relay" (100% HexOS Anywhere Parity, Uncapped Speed)
+1-click provisioner deploys **Pangolin + WireGuard + Caddy + CrowdSec** onto any \$0–\$4/mo VPS (Oracle Always Free, Hetzner, RackNerd):
+- **Masked Home IP + Zero Port Forwarding + Uncapped 1 Gbps+ throughput.**
+- **Default 6-Digit PIN / Pocket ID Passkey Auth Gate** + CrowdSec brute-force bans.
+- **Relay-Edge Country GeoIP Blocking** (dropped before reaching your home network).
+- **Smart TV / Console Device Approval Flow:**
+  1. Headless client (Apple TV, Roku, Jellyfin TV app) hits `watch.yourdomain.com` without a browser auth cookie.
+  2. Relay middleware intercepts and creates a `pending` row in `approved_devices` + pushes a WebSocket alert to SolarOS Command Deck (*"New Device Waiting: Apple TV from 203.0.113.5 — [Approve] / [Block]"*).
+  3. Clicking **Approve** issues a signed device token/IP allowlist rule immediately—zero VPN app needed on the TV!
+- **Raw TCP/UDP Game Server Forwarding:** Exposes `mc.yourdomain.com:25565`, `palworld.yourdomain.com:8211`, etc. through the encrypted WireGuard tunnel with masked home IP & DDoS shielding.
+
+---
+
+## 5. Game Servers + 1-Click Mod Manager (`internal/arcade/`)
+
+Declarative **Pelican / Calagopus-style YAML blueprints** (`catalog/games/<game>.yaml`) cover 20+ titles:
+- **Lineup:** Minecraft (Java: Vanilla/Paper/Purpur/Fabric/Forge/NeoForge + Bedrock), Satisfactory, Rust, Palworld, Valheim, Sons of the Forest, Enshrouded, Project Zomboid, Hytale, CS2, CoD4x, Left 4 Dead 2, 7 Days to Die, ARK, Terraria & `tModLoader`, Factorio, V Rising, Stardew Valley, Subnautica (Nitrox), and RomM.
+- **Mod Manager Pipeline:**
+  1. Query **Modrinth API v2** (`GET https://api.modrinth.com/v2/search`, `GET /v2/project/{id}/version?loaders=["fabric"]&game_versions=["1.21.4"]`), **CurseForge API**, or **SteamCMD Workshop**.
+  2. Resolve required dependency mods automatically.
+  3. Take instant pre-mod ZFS snapshot: `zfs snapshot tank/gameservers/<id>@pre-mod-<timestamp>`.
+  4. Download `.jar`/mod files into server `mods/` folder, restart container, stream live console logs via WebSocket; 1-click **"Undo Mod Change"** rolls back the ZFS snapshot instantly!
+
+---
+
+## 6. Incus "Install Any VM" Engine & 1-Click Dynamic GPU Passthrough (`internal/vms/`)
+
+### Two-Tier VM Deployment (via Incus REST API `/1.0/instances`)
+1. **Tier 1 — Curated 1-Click Profiles (`catalog/vms/*.yaml`):** Bazzite, CachyOS, Fedora, Linux Mint, Ubuntu, Debian, Arch, Home Assistant OS, Windows 11 (automated `cloud-init` / Kickstart / Preseed / `autounattend.xml` + slipstreamed VirtIO drivers + QEMU guest agent).
+2. **Tier 2 — Bring Any OS / ISO:** Paste any `.iso` URL, upload any `.iso`, or browse the live Incus Community Image Server (`images.linuxcontainers.org`). Auto-detects Windows vs. Linux → automatically enables UEFI Secure Boot + virtual TPM 2.0 for Windows 11, VirtIO-SCSI storage, and opens an instant in-browser SPICE/noVNC console.
+
+### 1-Click Dynamic GPU & PCIe Passthrough Algorithm (No GRUB/Hex Editing!)
+1. **Install-Time Prep:** `installer/bootstrap.sh` automatically appends `intel_iommu=on` (or `amd_iommu=on`) + `iommu=pt` to `/etc/default/grub` and loads `vfio_pci`—showing clear BIOS instructions if VT-d/AMD-Vi is disabled.
+2. **Human-Readable Hardware Discovery (`GET /api/v1/nodes/{id}/pci`):**
+   - Walk `/sys/kernel/iommu_groups/<group>/devices/<pci_addr>`.
+   - Group each GPU (`class 0x030000`/`0x030200`) automatically with sibling HDMI Audio (`0x040300`) and USB-C controllers in the same slot/IOMMU group.
+   - Run **4-Point Safety Guardrail**:
+     1. IOMMU enabled?
+     2. Host keeps another GPU (iGPU or secondary card) unless user confirms headless override?
+     3. Does the IOMMU group contain ONLY GPU + companion audio/USB (NO storage HBA, NVMe, or primary NIC)? If unsafe → refuse handoff with exact explanation!
+3. **Dynamic Shared-Container ↔ Dedicated-VM Switch (`POST /api/v1/vms/{id}/gpu`):**
+   - Gracefully stop any Docker containers currently holding that GPU (e.g., Ollama / Jellyfin / Wolf on the AI PC).
+   - Unbind host driver cleanly via sysfs:
+     ```bash
+     echo "<pci_addr>" > /sys/bus/pci/devices/<pci_addr>/driver/unbind
+     echo "vfio-pci"   > /sys/bus/pci/devices/<pci_addr>/driver_override
+     echo "<pci_addr>" > /sys/bus/pci/drivers_probe
+     ```
+   - Attach GPU + companion audio PCI devices to the Incus VM (`type: gpu` / `type: pci`), apply automatic anti-Error-43 & AMD reset-bug settings, and boot the VM (optional **Sunshine + Moonlight** auto-install for Bazzite/Windows!).
+   - **Auto-Reclaim on VM Stop:** When the VM shuts down, unbind `vfio-pci`, clear `driver_override`, rebind `nvidia`/`amdgpu`, and restart Ollama/Jellyfin/Wolf automatically!
+   - Also supports 1-click **Full USB Controller Passthrough** for plugging physical monitor/keyboard/mouse straight into the VM.
+
+---
+
+## 7. Encrypted Buddy Backup & Non-Destructive Restore (`internal/backup/`)
+
+- **Zero-Knowledge Encryption by Default:** Client-side AES-256-GCM encryption (`restic` with repository password or native ZFS encrypted `zfs send -w` raw streams) *before* leaving the Hub. Neither buddy can read the other's data even with root access.
+- **Zero-Port-Forward Peer Mesh:** Mutual WireGuard/Tailscale pairing via 1-time invite code; strict disk quotas enforced at the ZFS layer (`zfs set quota=<N>G tank/backups/buddy-vault/<peer_id>`).
+- **Bandwidth Modes:** `full`, `smart` (auto-throttles via `restic --limit-upload` or `tc` whenever active Jellyfin/Wolf/game traffic is detected), or `custom` Mbps.
+- **Non-Destructive Single-Folder Restore:** Always extracts to `<target_path> (Restored YYYY-MM-DD_HHMM)`—**never overwrites live folders!**
+- **Whole-Server Disaster Recovery:** Printable/downloadable **Emergency Recovery Kit** bundles your recovery key + latest `solar-seed.enc`. Boot SolarOS on replacement hardware → link to your buddy → enter recovery key → restores ZFS datasets, apps, game worlds, and files automatically.

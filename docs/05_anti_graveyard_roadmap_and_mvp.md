@@ -1,116 +1,104 @@
-# 05 — SolarOS Anti-Graveyard Roadmap & Quiet Test Plan
+# 05 — SolarOS Anti-Graveyard Roadmap & Executable Agent Ticket Playbook
 
 > [!WARNING]
-> **The Anti-Graveyard Contract:**  
-> SolarOS has a **massive, exciting vision**—clustering, custom streaming UI, moddable game servers, custom domains, VM catalog, and local AI. The **only** way it finishes instead of joining the graveyard is strict **phase gating**: every phase produces a standalone working release you actually use, and **you never start Phase *N+1* until Phase *N* passes its Definition of Done.**
+> **Strict Phase-Gate Contract (For Both Humans & AI Coding Agents):**  
+> Never start a ticket in Phase *N+1* until **every ticket in Phase *N*** is checked `[x]` and its acceptance test passes green in CI and/or on the quiet 2-VM Debian test cluster. New unscheduled ideas go into a `BACKLOG.md` file—never mid-sprint.
 
 ---
 
-## 1. Quiet Hardware & Testing Strategy (Zero Midnight Jet-Engine Noise!)
+## 1. Quiet Development & Verification Environment (Zero Midnight Noise)
 
-Your real hardware maps cleanly into a **two-stage rollout**, so you never need to turn on a noisy/broken Dell PowerEdge at midnight just to build and test SolarOS:
-
-| Stage | Hardware Used | Noise Level | What It Tests |
-| :--- | :--- | :---: | :--- |
-| **Dev & Phases 0–2** *(Start Now!)* | **2 lightweight Debian VMs** on your Windows PC (VirtualBox / Hyper-V / QEMU) — OR **1 VM + your quiet Laptop** | **Silent** | Simulates your exact **2-node SolarOS Cluster** (`node-hub` with 2 virtual data disks + `node-compute`), ZFS pools, Docker stacks, Solar Cinema UI, domains, and Solar Seed reformat recovery! |
-| **Real Deployment (Phase 2+)** | **Repaired Dell PowerEdge** *(Storage Hub)* + **Upcoming AI PC** *(GPU/AI Node)* + **Laptop** *(Edge Node)* | Production | Flash the exact tested SolarOS image, import your **Solar Seed**, attach real drives, and pair your AI PC into the cluster in 30 seconds! |
-
----
-
-## 2. Tech Stack (Lean, Modern, Single-Binary Core)
-
-| Component | Stack | Why |
-| :--- | :--- | :--- |
-| **Hub & Node Agent (`solar-hub` / `solar-agent`)** | **Go** *(single static binary)* | Tiny (~25 MB RAM), compiles in seconds, native libraries for Incus REST API, Docker Engine SDK, ZFS/SMART CLI wrappers, SQLite, gRPC/WebSockets, and embeds the entire Web UI via `//go:embed`. |
-| **SolarOS Command Deck & Custom Media UI** | **SvelteKit + TypeScript + Tailwind CSS** | Blazing fast, clean component architecture, super enjoyable to design a sleek Netflix/HexOS-grade aesthetic. |
-| **Cluster State & Job Queue** | **SQLite (WAL mode)** on Hub + **WireGuard / Tailscale** mesh | Zero bloated Kubernetes/etcd/Corosync overhead; worker nodes can sleep/wake anytime without breaking quorum. |
-| **Storage & Virtualization Engines** | **OpenZFS + MergerFS/SnapRAID** (Storage), **Incus** (KVM VMs), **Docker Compose** (Curated Stacks) | 100% pure Debian standard packages—zero vendor lock-in. |
-| **Ingress & Custom Domains** | **Caddy** (auto-SSL) + **Cloudflare Tunnel / API** | 60-second custom domain setup with zero port forwarding. |
-| **AI Worker (`solar-ai`)** | **Python (FastAPI + ONNX/OpenVINO/CUDA)** + **Qdrant** *(or `sqlite-vec` + FTS5)* + **Ollama** | Runs cleanly on Debian AI nodes *and* as a lightweight Windows HIVE worker on your gaming/AI PC. |
+Build and verify Phases 0–3 completely silently without touching the loud Dell PowerEdge:
+- **Test Setup:** Two lightweight Debian 12/13 VMs (VirtualBox, Hyper-V, VMware, or QEMU on Windows, or 1 VM + your quiet laptop):
+  - `solar-hub` VM: 2 vCPU, 4 GB RAM, 20 GB boot disk + **two 20 GB virtual data disks** (simulates ZFS Mirror/RAIDZ & drive health!).
+  - `solar-worker` VM: 2 vCPU, 2 GB RAM (simulates your AI PC / Laptop joining the cluster, sleeping, and waking!).
+- **Production Rollout (Phase 3–4):** Flash the tested SolarOS ISO onto the repaired **Dell PowerEdge**, import your encrypted `solar-seed.enc`, then pair your upcoming **AI PC** + **Laptop** in 30 seconds.
 
 ---
 
-## 3. Clean Monorepo Structure (`solar-os/`)
+## 2. Atomic Ticket Backlog (`P0-01` → `P4-08`)
 
-```text
-solar-os/
-├── cmd/
-│   ├── solar-hub/            # Primary cluster controller + embedded Command Deck UI
-│   └── solar-agent/          # Lightweight worker agent for secondary PCs/laptops
-├── internal/
-│   ├── cluster/              # Node pairing, heartbeat, capability discovery (CPU/GPU/disks)
-│   ├── storage/              # SMART checks, ZFS pools, FlexPool, SMB/NFS auto-shares
-│   ├── apps/                 # Curated stacks, VPN Gluetun wiring, ZFS snapshot rollbacks
-│   ├── arcade/               # Game servers + Modrinth/CurseForge/Workshop mod manager
-│   ├── vms/                  # Incus REST API client + 1-click OS templates & GPU check
-│   ├── ingress/              # Caddy + Cloudflare API/Tunnel 60-second domain manager
-│   ├── seed/                 # Encrypted Solar Seed export & automatic reformat restore
-│   └── ripcleaner/           # Deterministic local DVD/Blu-ray metadata & tag sanitizer
-├── web/
-│   ├── command-deck/         # SolarOS main cluster & server management UI
-│   └── media-ui/             # Our custom Netflix/Apple TV-grade frontend over Jellyfin Core
-├── catalog/
-│   ├── stacks/               # Declarative YAML stack blueprints (full *arr media, photos, security)
-│   ├── games/                # Game server blueprints (Minecraft, Palworld, etc.)
-│   └── vms/                  # Curated Incus VM profiles + universal Any-ISO engine
-├── ai-engine/
-│   ├── indexer/              # Host-integrated hybrid search daemon
-│   └── hive-worker/          # Cross-platform LAN GPU offload worker (Linux/Windows/Mac)
-├── installer/                # Unattended Debian SolarOS ISO builder (`live-build`/Preseed)
-└── docs/                     # These 5 SolarOS architecture docs
-```
+Any agent opening `solar-os` should locate the **first unchecked `[ ]` ticket**, read its exact target files and spec references, implement it with unit tests, run CI checks, mark it `[x]`, and commit.
+
+### Phase 0 — Quiet 2-VM Cluster, Auto-Wired Media Stack & Solar Seed *(Foundation)*
+- [x] **`P0-01` Repo, Docs, `CLAUDE.md` & Green CI**
+  - *Files:* `README.md`, `CLAUDE.md`, `LICENSE`, `docs/01..05`, `.github/workflows/ci.yml`
+  - *Verified:* `go test -v -race ./...`, `linux/amd64` + `arm64` cross-compile, `bash -n`, `docker compose config -q`.
+- [x] **`P0-02` Hub & Worker Agent Cluster Pairing Core**
+  - *Files:* `internal/cluster/{types,store,store_test}.go`, `cmd/solar-hub/main.go`, `cmd/solar-agent/main.go`
+  - *Verified:* Single-use `SOLAR-XXXX-XXXX` token minting, node registration, live heartbeat status (`online`/`sleeping`/`offline`), JSON persistence, embedded Phase 0 status page.
+- [x] **`P0-03` Declarative Full Media Stack & Debian Bootstrapper**
+  - *Files:* `catalog/stacks/media-suite/{docker-compose.yml,manifest.yaml,.env.example}`, `installer/bootstrap.sh`, `solar-seed.example.yaml`
+  - *Verified:* CI validates Compose syntax (Gluetun kill-switch + qBittorrent + `qui` + Jellyfin + Seerr + full `*arr` + Profilarr + Byparr + Unpackerr + Pinchflat) and bash syntax.
+- [ ] **`P0-04` Automatic Media Stack API Cross-Wirer & Solar Seed Engine**
+  - *Files:* `internal/apps/autowire.go`, `internal/apps/autowire_test.go`, `internal/seed/seed.go`, `internal/seed/seed_test.go`
+  - *Deliverables:* Implement Step 1–7 auto-wiring sequence from [`03` §2](./03_app_catalog_media_vm_and_backups.md) (parse `config.xml` API keys, wire Prowlarr↔Radarr/Sonarr/Lidarr↔qBittorrent/Gluetun↔Bazarr↔Seerr↔Jellyfin) with mock HTTP server unit tests; implement Argon2id + AES-256-GCM encrypted `solar-seed.enc` export & parse/restore.
+  - *Acceptance:* `go test -v -race ./internal/apps/... ./internal/seed/...` passes 100%.
+- [ ] **`P0-05` End-to-End Quiet 2-VM Reformat Verification**
+  - *Deliverables:* Boot two local Debian VMs → run `installer/bootstrap.sh` → pair `solar-worker` into `solar-hub` → deploy `media-suite` + test VPN kill-switch → export `solar-seed.enc` → wipe `solar-hub` VM → restore cleanly in `< 5 minutes`.
 
 ---
 
-## 4. Five-Phase Anti-Graveyard Roadmap
-
-```mermaid
-flowchart LR
-    P0["Phase 0: Quiet 2-VM Cluster + Full Media Stack + Seed"] --> P1["Phase 1: Command Deck UI + Auto Storage + Domains + VPN"]
-    P1 --> P2["Phase 2: Custom Media UI + Rip Cleaner + Moddable Game Servers"]
-    P2 --> P3["Phase 3: Unattended Debian ISO + Any-OS Incus VM Engine"]
-    P3 --> P4["Phase 4: Clustered Local AI + Buddy Backup + v1.0"]
-```
-
-### Phase 0 — Quiet Weekend Proof-of-Life *(Days 1–3)*
-*Goal: Prove Debian + OpenZFS + Docker + 2-node pairing + full auto-wired TechHut media stack works silently in VMs.*
-- [ ] Spin up 2 tiny quiet Debian VMs (`solar-hub` with 2 virtual data disks, `solar-worker` simulating your AI PC/laptop).
-- [ ] Write the bootstrap script & tiny Go `solar-hub` + `solar-agent` pairing prototype: Node 2 joins via a 1-line token and reports CPU/RAM/GPU/Disks live.
-- [ ] Build the declarative **Full Media Stack** (`Jellyfin Core`, `Radarr`, `Sonarr`, `Prowlarr`, `Lidarr`, `Bazarr`, `qBittorrent + Gluetun VPN`, `Jellyseerr`) over unified `/mnt/solar/data` hardlinks—with **automatic API cross-wiring** so zero API keys are pasted manually—plus `solar-seed.yaml` export/re-import test.
-- **Definition of Done:** Wipe `solar-hub` VM, re-run bootstrap + import `solar-seed.yaml`, and watch your storage pool, SMB share, and entire pre-wired `*arr` + Jellyfin stack come back live automatically in <5 minutes!
-
-### Phase 1 — SolarOS Command Deck MVP + Storage + Domains *(Weeks 2–4)*
-*Goal: The gorgeous HexOS-style dashboard controlling your whole cluster.*
-- [ ] Build **Command Deck UI** (SvelteKit embedded in Go): Multi-node cluster overview (live CPU/RAM/GPU/Disk cards for every connected machine).
-- [ ] **Smart Storage Wizard:** Auto-detect drives, SMART health, 1-click ZFS Pool / FlexPool creation, and automatic SMB/NFS sharing across the cluster.
-- [ ] **App Engine + VPN Wizard + Safe Rollbacks:** 5 starter stacks (Full Media Suite, Immich, Vaultwarden, Home Assistant, FileBrowser), guided WireGuard `.conf` upload w/ leak test, and automatic pre-update ZFS snapshots + rollback.
-- [ ] **60-Second Custom Domains & Wildcard SSL:** Paste Cloudflare API token → automatic `*.yourdomain.com` HTTPS certs (Caddy DNS-01 + DDNS/Tunnel/Tailscale) for both LAN and remote access.
-- **Definition of Done:** Your dad (or any friend) can deploy a storage pool, connect a custom domain with HTTPS, and launch the full media stack + Immich purely from the web UI without opening a terminal.
-
-### Phase 2 — Custom Media UI + Rip Cleaner + Moddable Game Servers *(Weeks 5–7)*
-*Goal: The super-fun signature apps you'll use every single day.*
-- [ ] Build our **Custom Media UI** over Jellyfin's REST API (hero banners, continue watching, fast search, library status, skip intro—zero clunky stock Jellyfin UI).
-- [ ] Build **Rip Cleaner**: Deterministic watcher for `/rips-inbox/` stripping stray release-group/Amazon tags + 1-click Before → After approval UI.
-- [ ] Build **Game Servers + Mod Manager**: 1-click Minecraft & Palworld servers + integrated **Modrinth / CurseForge** 1-click mod browser + automatic pre-mod ZFS world snapshots + domain/join link.
-- **Definition of Done:** Drop a messy ripped movie into `rips-inbox` → cleaned & streamable in our custom Media UI in under a minute; spin up a modded Fabric Minecraft server with 3 mods in under 2 minutes.
-
-### Phase 3 — True Blank-PC Debian ISO & "Install Any VM" Incus Engine *(Weeks 8–9)*
-*Goal: Plug a USB into a blank machine → complete SolarOS node + deploy any OS VM.*
-- [ ] Build unattended **SolarOS Debian ISO** (`installer/build-iso.sh`) with clean Hub vs. Worker boot menu.
-- [ ] Integrate **Two-Tier Incus VM Engine**: 1-click curated profiles (**Bazzite, CachyOS, Fedora, Linux Mint, Windows 11**) PLUS **paste any `.iso` URL / upload any `.iso` / search Incus Community Images** with auto-detected UEFI/TPM/VirtIO + browser console + guided IOMMU/GPU passthrough check.
-- **Definition of Done:** Boot a blank VM from `solaros-v0.3.iso` with zero manual Debian clicking → spin up a curated CachyOS/Bazzite VM *and* boot a custom uploaded `.iso` right in the browser console.
-
-### Phase 4 — Clustered Local AI NAS + Buddy Backup + v1.0 Launch *(Weeks 10–12)*
-*Goal: Connect your real AI PC & PowerEdge, beat Zettlab/UGREEN/HexOS, and ship v1.0.*
-- [ ] Build `solar-ai` host-integrated hybrid semantic search (OCR/PDFs + SigLIP/CLIP images/video + Immich federation) with full job transparency and **Force Re-Index / Retry Failed** controls.
-- [ ] Ship cross-platform **Solar HIVE Worker** (Linux/Windows) so your **AI PC** auto-accelerates indexing & local Ollama RAG Q&A whenever it's awake.
-- [ ] Build **Encrypted Buddy Backup** (zero-knowledge peer-to-peer offsite backups with friend/family pairing codes & quotas).
-- **Definition of Done:** Full PowerEdge + AI PC + Laptop SolarOS cluster running your media, custom domains, modded game servers, local AI search, and encrypted offsite backups daily!
+### Phase 1 — SolarOS Command Deck UI, SQLite Core, Smart Storage, Domains & Safe Updates *(MVP)*
+- [ ] **`P1-01` Pure-Go SQLite Persistence & Auth Layer**
+  - *Files:* `internal/db/{db.go,migrations/001_init.sql}`, `internal/auth/{auth.go,middleware.go}`
+  - *Deliverables:* Migrate from JSON state file to `modernc.org/sqlite` using full schema in [`02` §2](./02_base_os_and_system_architecture.md), Argon2id local admin login + optional Pocket ID OIDC hook.
+- [ ] **`P1-02` Smart Storage, Drive Certification & Enterprise SAS Auto-Fix Engine**
+  - *Files:* `internal/storage/{disks.go,zfs.go,flexpool.go,shares.go,sas.go}`
+  - *Deliverables:* `lsblk` + `smartctl -j` probe, SMR warning DB, 520-byte SAS T10-PI detector + `sg_format` trigger, smart ZFS (`single`/`mirror`/`raidz1`/`raidz2` + RAIDZ expansion) & FlexPool (`MergerFS+SnapRAID`) builder, Public/Private SMB/NFS/Time Machine share manager.
+- [ ] **`P1-03` 20-Point Hardware Health & Diagnostics Engine**
+  - *Files:* `internal/health/{diagnostics.go,sensors.go,advisories.json}`
+  - *Deliverables:* Implement all 20 checks from [`02` §5](./02_base_os_and_system_architecture.md) (ZFS, SMART, NVMe wear, CPU/GPU/HDD temps, IPMI fans, ECC EDAC, UPS NUT/PeaNUT, NIC, DNS, VPN leak check, Hardware Advisories) + background Deep Check runner.
+- [ ] **`P1-04` 3-Tier App Catalog Engine + Pre-Update ZFS Snapshot Rollback**
+  - *Files:* `internal/apps/{catalog.go,deployer.go,updater.go}`, `catalog/apps/{immich,vaultwarden,adguard-home,pocket-id,beszel,scrutiny,peanut,uptime-kuma,karakeep,homebox}/manifest.yaml`
+  - *Deliverables:* Load Tier 1 Stacks + Tier 2 YAML blueprints + Tier 3 raw Compose importer; pre-update ZFS dataset snapshot + 60s healthcheck + automatic rollback; ZFS-safe Debian OS update checker (`internal/updates/`).
+- [ ] **`P1-05` 1-Click Cloudflare Tunnels & Solar Anywhere Ingress Engine**
+  - *Files:* `internal/ingress/{cloudflare.go,relay.go,devices.go}`
+  - *Deliverables:* Automated Cloudflare v4 Tunnel creation + ingress push + proxied DNS CNAME + WAF Country GeoIP + AdGuard Split-DNS sync + Immich `<95MB` chunk override; optional 1-click Pangolin/WireGuard VPS relay provisioner + Smart TV Device Approval API.
+- [ ] **`P1-06` SvelteKit Command Deck UI (`web/command-deck/`)**
+  - *Files:* `web/command-deck/` embedded into `cmd/solar-hub` via `//go:embed`
+  - *Deliverables:* Obsidian/Solar design system from [`01` §6](./01_vision_and_competitive_analysis.md), First-Boot 4-Screen Wizard (with Quick-Setup Stacks + Restore Solar Seed), Multi-Node Cluster Overview, Storage & Health Diagnostics UI, App Store, VPN Wizard, and 1-Click Domains/Anywhere UI.
+  - *Phase 1 Gate:* Non-technical user creates a ZFS pool, connects a Cloudflare domain, and deploys Full Media Stack + Immich purely via the Web UI with zero terminal commands.
 
 ---
 
-## 5. Ready When You Are (Zero Rush Tonight!)
+### Phase 2 — Custom Media UI, Rip Cleaner & Moddable Game Servers *(Daily-Driver Polish)*
+- [ ] **`P2-01` Custom Media Frontend UI (`web/media-ui/`)**
+  - *Files:* `web/media-ui/` (served at `/watch` or `watch.yourdomain.com`)
+  - *Deliverables:* Clean Netflix/Apple TV-grade frontend over Jellyfin REST API (hero banner, Continue Watching, fast search, `hls.js` + Direct Play, audio/subtitle picker, Skip Intro).
+- [ ] **`P2-02` Deterministic DVD/Blu-ray Rip Cleaner (`internal/ripcleaner/`)**
+  - *Files:* `internal/ripcleaner/{watcher.go,sanitizer.go,tmdb.go}`
+  - *Deliverables:* Watches `/mnt/solar/data/media/rips-inbox/`, runs `ffprobe` + junk tag scrubber + `mkvpropedit` metadata cleanup + TMDB match (`>=0.95` auto-file, `<0.95` 1-click Approval Card), pairs seamlessly with ARM container.
+- [ ] **`P2-03` Moddable Game Server Engine (`internal/arcade/` + `catalog/games/`)**
+  - *Files:* `internal/arcade/{manager.go,modrinth.go,curseforge.go,steamcmd.go}`, `catalog/games/{minecraft,palworld,valheim,satisfactory,rust,cs2,zomboid,terraria-tmod,hytale,l4d2,cod4x,sons-of-the-forest,7dtd,ark,enshrouded,factorio,vrising,stardew,subnautica-nitrox,romm}.yaml`
+  - *Deliverables:* 1-click deploy onto any cluster node, Modrinth/CurseForge/Workshop mod browser, automatic pre-mod ZFS world snapshot + 1-click rollback, live WebSocket console, and game join links (`mc.yourdomain.com`).
+  - *Phase 2 Gate:* Messy ripped movie in `rips-inbox` auto-cleans and plays in Custom Media UI; modded Fabric Minecraft server with 3 mods deploys and rolls back cleanly in `< 2 minutes`.
 
-It's past midnight—no need to touch the loud PowerEdge tonight! Whenever you're ready to start **Phase 0** quietly:
-1. Tell me **what folder path on your PC** you want us to create the fresh `solar-os` repo in.
-2. Confirm whether you want to test Phase 0 using **VirtualBox / Hyper-V / VMware on Windows** (totally silent) or on your **quiet laptop**.
+---
+
+### Phase 3 — Blank-PC Debian ISO & Any-OS Incus VM + 1-Click GPU Passthrough
+- [ ] **`P3-01` Unattended SolarOS Debian ISO Builder (`installer/build-iso.sh`)**
+  - *Files:* `installer/{build-iso.sh,preseed.cfg.tmpl,tui-installer.sh,systemd/solar-hub.service}`
+  - *Deliverables:* Dockerized Debian `live-build` ISO with 1-screen Hub/Worker selector, safe boot-SSD picker, pre-enabled `iommu=pt` + `vfio-pci`, booting directly to `http://solar.local:7070` + QR code.
+- [ ] **`P3-02` Two-Tier Incus VM Engine (`internal/vms/`)**
+  - *Files:* `internal/vms/{incus.go,catalog.go,console.go}`, `catalog/vms/{bazzite,cachyos,fedora,linux-mint,ubuntu,windows11,haos}.yaml`
+  - *Deliverables:* Curated 1-click VMs + Bring-Any-ISO URL/upload/Community Image Server + auto UEFI/TPM/VirtIO + WebSocket SPICE/noVNC console.
+- [ ] **`P3-03` 1-Click Dynamic GPU & PCIe Passthrough (`internal/vms/vfio.go`)**
+  - *Files:* `internal/vms/vfio.go`, `internal/vms/vfio_test.go`
+  - *Deliverables:* IOMMU group scanner + human-readable GPU+Audio cards + 4-point safety guardrail + dynamic host↔`vfio-pci` driver switch (zero GRUB editing!) + auto-reclaim GPU on VM stop + full USB controller passthrough + Sunshine/Moonlight option.
+  - *Phase 3 Gate:* Boot blank VM from `solaros.iso` with zero manual Debian clicks; deploy both a curated CachyOS/Bazzite VM and a custom uploaded ISO right in the browser.
+
+---
+
+### Phase 4 — Clustered Local AI NAS, HIVE Offload, Buddy Backup & v1.0 Launch
+- [ ] **`P4-01` Host-Integrated AI Indexer & Hybrid RRF Search (`ai-engine/indexer/`)**
+  - *Files:* `ai-engine/indexer/{app.py,schema.sql,extractors.py,search.py,immich_bridge.py}`
+  - *Deliverables:* Per-share opt-in watcher, SQLite job queue, SigLIP + BGE/Nomic + RapidOCR + faster-whisper pipelines, RRF hybrid search `<200 ms`, transparent failure log, **"Force Re-Index / Retry Failed"** button, and manual-review Duplicate Finder.
+- [ ] **`P4-02` Cross-Platform Solar HIVE Offload Worker (`ai-engine/hive-worker/`)**
+  - *Files:* `ai-engine/hive-worker/{worker.py,game_detect.py}`
+  - *Deliverables:* Batch lease client (`120s` TTL), CUDA/ROCm/DirectML/MPS GPU acceleration, auto-pause when user launches a game on Windows/Linux, automatic Ollama RAG tab when AI PC is online.
+- [ ] **`P4-03` Zero-Knowledge Encrypted Buddy Backup & Recovery (`internal/backup/`)**
+  - *Files:* `internal/backup/{peer.go,sync.go,restore.go,recovery_kit.go}`
+  - *Deliverables:* Mutual WireGuard/Tailscale pairing, ZFS quota enforcement, client-side AES-256-GCM encryption, Full/Smart/Custom bandwidth throttling, **Non-Destructive Folder Restore**, and printable **Emergency Recovery Kit** whole-server restore.
+- [ ] **`P4-04` Production PowerEdge + AI PC Rollout & Public v1.0 Release**
+  - *Deliverables:* Deploy full SolarOS cluster on real Dell PowerEdge + AI PC + Laptop, verify rolling GitHub Releases updater, record demo walkthrough, tag `v1.0.0`!

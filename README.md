@@ -8,9 +8,9 @@ SolarOS unites your storage server (e.g., Dell PowerEdge), AI/GPU PC, and laptop
 
 ---
 
-## Architecture Blueprint (Docs)
+## Architecture Blueprint & Agent Handoff Docs
 
-Start with the five architecture & planning documents in [`docs/`](./docs):
+Start with [`CLAUDE.md`](./CLAUDE.md) (master engineering & AI-agent handoff guide with invariants, commands, and current ticket status) and the five implementation-grade specs in [`docs/`](./docs):
 
 1. [`01_vision_and_competitive_analysis.md`](./docs/01_vision_and_competitive_analysis.md) — Vision, feasibility check, HexOS/Proxmox/Unraid/TrueNAS teardown, and LTT AI NAS lessons.
 2. [`02_base_os_and_system_architecture.md`](./docs/02_base_os_and_system_architecture.md) — Pure Debian + OpenZFS + Incus + Docker cluster design, Solar Seed recovery, per-part hardware health & diagnostics, and ZFS-safe free updates.
